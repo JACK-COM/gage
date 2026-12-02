@@ -3,11 +3,12 @@ classify. Each step is its own function so `check` can gather facts for a diff's
 and reuse the rest."""
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import mentions as mentions_mod
-from . import repo, resolve, scope
+from . import repo, resolve, scope, sphinx
 from .mentions import Mention
 from .model import Change, Facts
 
@@ -41,6 +42,7 @@ def plan(root: Path, sel: scope.Scope) -> tuple[list[str], list[str], list[str]]
     """(tracked files, docs in scope, history docs left out): what a run would read,
     before it reads anything."""
     tracked = repo.tracked(root)
+    configure(root, tracked, None)
     return (tracked, *select(root, tracked, sel))
 
 
@@ -97,10 +99,33 @@ def built(root: Path, names: set[str], rev: str | None, never: frozenset[str] = 
     # Pieces a library joins with `_` (a metric's namespace, subsystem and name), each an
     # exact quoted literal: `"tempo"`, `"distributor"`, `"attributes_truncated_total"`.
     rest = {name: resolve.joins(name) for name in (names & never) - out}
+    # The pieces must share a file: `"user"`, `"id"` and `"count"` as keys of unrelated
+    # dicts are found somewhere in nearly any repository.
     quoted = {f"{q}{p}{q}" for js in rest.values() for j in js for p in j for q in "\"'"}
-    held = repo.present(root, quoted, exclude=CODE_ONLY, whole_word=False, rev=rev) if quoted else set()
-    lit = {h[1:-1] for h in held}
-    return out | {name for name, js in rest.items() if any(all(p in lit for p in j) for j in js)}
+    where = repo.literal_files(root, quoted, rev, CODE_ONLY) if quoted else {}
+    files = {p: where.get(f'"{p}"', set()) | where.get(f"'{p}'", set()) for js in rest.values() for j in js for p in j}
+    return out | {name for name, js in rest.items() if any(set.intersection(*(files[p] for p in j)) for j in js)}
+
+
+def configure(root: Path, tracked: list[str], rev: str | None) -> None:
+    """Read each Sphinx conf.py (from the work tree, or at `rev`) and set the run's doc
+    suffixes from it, naming on stderr any whose `source_suffix` is computed."""
+    confs = sphinx.configs(tracked)
+    if rev is None:
+        texts = {c: t for c in confs if (t := _read_text(root / c)) is not None}
+    else:
+        texts = repo.read_many(root, confs, rev) if confs else {}
+    rules = sphinx.rules(texts, scope.DOC_SUFFIXES)
+    scope.configure(rules.rst, rules.other, tuple(rules.confs))
+    for note in rules.notes:
+        print(f"gage: {note}", file=sys.stderr)
+
+
+def _read_text(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
 
 
 def foreign(root: Path, mentions: list[Mention], removed: dict[str, Change], packages: set[str]) -> set[str]:

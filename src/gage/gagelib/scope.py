@@ -15,7 +15,12 @@ UNREAD_SUFFIXES = (".adoc", ".asciidoc")
 # Globs that keep documentation out of the code a mention is checked against: a name
 # found only in other docs is still a name the code does not have. `:(glob)**/` matches
 # the top level too. Other prose formats (.rst, .txt) still count as code until Gage reads them.
-DOC_GLOBS = tuple(f"**/*{s}" for s in DOC_SUFFIXES)
+_BASE_DOC_GLOBS = tuple(f"**/*{s}" for s in DOC_SUFFIXES)
+# Lists, not tuples, on purpose: `configure` extends them in place with a Sphinx project's
+# own suffixes (`docs/**/*.txt`), so every holder of the list (audit.CODE_ONLY, the pathspecs
+# history is read through) sees one run's rules. git applies a path glob at every revision,
+# so a doc that was always a `.txt` never reads as code in history either.
+DOC_GLOBS: list[str] = list(_BASE_DOC_GLOBS)
 # Files that are not the repository's own code: bundled dependencies and lockfiles. Their
 # history never dates drift, so a name a vendored library dropped is not drift, and their
 # docs are not the repository's. `repo` also leaves out of history whatever .gitattributes
@@ -26,7 +31,41 @@ THIRD_PARTY_GLOBS = (
     "**/go.sum", "**/Cargo.lock", "**/poetry.lock", "**/uv.lock", "**/Pipfile.lock",
     "**/Gemfile.lock", "**/composer.lock",
 )
-NOT_CODE_GLOBS = DOC_GLOBS + THIRD_PARTY_GLOBS
+# Generated or rendered documentation that is not the repository's code either: a roff man
+# page (`django-admin.1`). Its history never dates drift.
+RENDERED_DOC_GLOBS = tuple(f"**/*.{n}" for n in range(1, 10))
+NOT_CODE_GLOBS: list[str] = DOC_GLOBS + list(THIRD_PARTY_GLOBS) + list(RENDERED_DOC_GLOBS)
+_RST_DIRS: dict[str, tuple[str, ...]] = {}    # Sphinx directory -> extra suffixes read as rst
+_OTHER_DIRS: dict[str, tuple[str, ...]] = {}  # Sphinx directory -> suffixes another parser reads
+
+
+def configure(rst: dict[str, tuple[str, ...]], other: dict[str, tuple[str, ...]] | None = None,
+              confs: tuple[str, ...] = ()) -> None:
+    """Set one run's Sphinx rules (see `sphinx.rules`): suffixes read as reStructuredText
+    under each Sphinx directory, suffixes another parser reads there, and the Sphinx
+    conf.py files, which configure the docs build and whose edits never date drift."""
+    _RST_DIRS.clear()
+    _RST_DIRS.update(rst)
+    _OTHER_DIRS.clear()
+    _OTHER_DIRS.update(other or {})
+    extra = [f"{d}/**/*{s}" if d else f"**/*{s}" for d, sufs in rst.items() for s in sufs]
+    DOC_GLOBS[:] = [*_BASE_DOC_GLOBS, *extra]
+    NOT_CODE_GLOBS[:] = [*DOC_GLOBS, *THIRD_PARTY_GLOBS, *RENDERED_DOC_GLOBS, *confs]
+
+
+def _under_dir(path: str, d: str) -> bool:
+    return not d or path.startswith(d + "/")
+
+
+def is_rst(path: str) -> bool:
+    """Whether `path` is read as reStructuredText: a `.rst`, or a suffix a Sphinx conf.py
+    above it names (Django's `.txt`)."""
+    low = path.lower()
+    return low.endswith(".rst") or any(_under_dir(path, d) and low.endswith(s) for d, s in _RST_DIRS.items())
+
+
+def is_doc(path: str) -> bool:
+    return path.lower().endswith(DOC_SUFFIXES) or is_rst(path)
 # History documents record what changed, so they name removed code on purpose: a
 # changelog, release notes, a changesets queue. They are left out unless asked for.
 # `history`, `news` and `changes` are ordinary page names too, so they count only at the
@@ -74,7 +113,7 @@ def history_rule(path: str) -> str | None:
     """The built-in rule that makes `path` a history document, fit to print, or None: a
     changelog-like file name, or a file under a release-notes, changelog or blog directory."""
     *dirs, name = path.split("/")
-    stem = name.rsplit(".", 1)[0] if name.lower().endswith(DOC_SUFFIXES + UNREAD_SUFFIXES) else name
+    stem = name.rsplit(".", 1)[0] if is_doc(path) or name.lower().endswith(UNREAD_SUFFIXES) else name
     if HISTORY_FILE.fullmatch(stem) or (not dirs and ROOT_HISTORY_FILE.fullmatch(stem)):
         return f"a changelog by its name, {name}"
     hit = next((d for d in dirs if d.lower() in HISTORY_DIRS), None)
@@ -100,8 +139,8 @@ def place(path: str, attrs: dict[str, str] | None = None) -> Verdict:
     """How a run treats `path` before any selector: an attribute that is set or unset
     decides; otherwise the built-in rules do."""
     a = attrs or NO_ATTRS
-    if not path.lower().endswith(DOC_SUFFIXES):
-        return Verdict("not-doc", "not Markdown or MDX")
+    if not is_doc(path):
+        return Verdict("not-doc", "not Markdown, MDX or reStructuredText")
     if a.get("gage-ignore") == "set":
         return Verdict("ignored", "the gage-ignore attribute is set")
     if a.get("gage-ignore") != "unset" and third_party(path):
@@ -126,7 +165,7 @@ def attr_paths(tracked: list[str], scope: Scope) -> list[str]:
     """Every path whose attributes `select` needs: the docs, and each given path as a file
     and as a directory."""
     roots = [r for r in _roots(scope) if r != "."]
-    return [p for p in tracked if p.lower().endswith(DOC_SUFFIXES)] + roots + [probe(r) for r in roots]
+    return [p for p in tracked if is_doc(p)] + roots + [probe(r) for r in roots]
 
 
 def builtin_rules() -> list[str]:
@@ -190,7 +229,8 @@ def unread(tracked: list[str], sel: Scope) -> list[str]:
     roots = _roots(sel)
     out = []
     for t in tracked:
-        if not t.lower().endswith(UNREAD_SUFFIXES) or third_party(t):
+        other = any(_under_dir(t, d) and t.lower().endswith(s) for d, s in _OTHER_DIRS.items())
+        if not (t.lower().endswith(UNREAD_SUFFIXES) or other) or third_party(t):
             continue
         if roots and "." not in roots and not _under(t, roots):
             continue

@@ -569,6 +569,14 @@ class RuntimeBuiltTest(TempRepo):
         kinds = {f["text"]: f["kind"] for f in json.loads(out.getvalue())["findings"]}
         self.assertEqual(kinds, {"acme_queue_jobs_total": "unknown-built", "acme_queue_lost_total": "unknown-name"})
 
+    def test_joined_pieces_must_share_a_file(self) -> None:
+        self.commit({"app/a.py": 'd = {"user": 1}\n', "app/b.py": 'e = {"count": 2}\n',
+                     "docs/a.md": "See `user_count`.\n"}, "one")
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            cli.main(["audit", "--all", "--json", "--root", str(self.root)])
+        self.assertEqual([f["kind"] for f in json.loads(out.getvalue())["findings"]], ["unknown-name"])
+
 
 class ForeignQualifierTest(TempRepo):
     """A lowercase qualifier naming no file that held the removed segment is another

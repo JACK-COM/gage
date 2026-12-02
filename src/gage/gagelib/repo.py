@@ -288,11 +288,11 @@ took 31 KB of names and failed at 41 KB. Bounding by bytes also keeps the patter
 argv element, inside Windows' 32,767-character command line."""
 
 
-def _batches(words: list[str]) -> Generator[list[str], None, None]:
+def _batches(words: list[str], limit: int = PRESENT_BATCH_BYTES) -> Generator[list[str], None, None]:
     batch: list[str] = []
     size = 0
     for w in words:
-        if batch and size + len(w) + 1 > PRESENT_BATCH_BYTES:
+        if batch and size + len(w) + 1 > limit:
             yield batch
             batch, size = [], 0
         batch.append(w)
@@ -338,18 +338,33 @@ WORD = re.compile(r"[A-Za-z0-9_]+")
 def matches(root: Path, prefixes: Iterable[str], rev: str | None, exclude: Iterable[str]) -> list[str]:
     """Every text in tracked files outside `exclude` that builds a name from one of
     `prefixes` (see `resolve.template_pattern`). Without PCRE, a prefix straight before
-    `{`, `%` or `$` counts as an open template: looser, never silent."""
+    `{`, `%` or `$`, or a whole quoted prefix (`"tool_"`, joined with `+` or not), counts as
+    an open template: looser, never silent."""
     from . import resolve  # resolve owns the template grammar; it imports nothing from here
     words = sorted(prefixes)
     out: list[str] = []
     if _has_pcre(root):
-        for batch in _batches(words):
+        for batch in _batches(words, PRESENT_BATCH_BYTES // 2):  # the pattern holds each prefix twice
             raw = _git(root, "grep", "-I", "-h", "-o", "-P", "-e", resolve.template_pattern(batch),
                        *_at(rev), *_pathspec(exclude), ok=(0, 1))
             out += raw.decode("utf-8", "replace").splitlines()
         return out
-    forms = {f"{p}{c}": p for p in words for c in "{%$"}
+    forms = {**{f"{p}{c}": p for p in words for c in "{%$"}, **{f"{q}{p}{q}": p for p in words for q in "\"'"}}
     return [f"{forms[f]}{{}}" for f in present(root, forms, exclude, whole_word=False, rev=rev)]
+
+
+def literal_files(root: Path, literals: Iterable[str], rev: str | None, exclude: Iterable[str]) -> dict[str, set[str]]:
+    """For each of `literals` (plain text), the tracked files outside `exclude` holding it."""
+    out: dict[str, set[str]] = {}
+    for batch in _batches(sorted(set(literals))):
+        raw = _git(root, "grep", "-I", "-o", "-F", "--null", "-f", "-", *_at(rev), *_pathspec(exclude),
+                   ok=(0, 1), stdin="\n".join(batch) + "\n")
+        for line in raw.decode("utf-8", "replace").splitlines():
+            path, _, hit = line.partition("\0")
+            if rev not in (None, INDEX):
+                path = path.split(":", 1)[1] if ":" in path else path
+            out.setdefault(hit, set()).add(path)
+    return out
 
 
 @lru_cache(maxsize=4096)

@@ -75,7 +75,8 @@ def splits(name: str) -> list[tuple[str, str]]:
 
 # A placeholder a template fills: printf (`%s`, `%(x)s`), format and f-string (`{x}`),
 # JavaScript template (`${x}`) and shell (`$x`).
-PLACEHOLDER = r"(?:%\(\w*\)[sdr]|%[sdr]|\{[^{}\"'\n]*\}|\$\{[^}\n]*\}|\$\w+)"
+PLACEHOLDER = (r"(?:%(?:\(\w*\))?[-#0 +]*\d*(?:\.\d+)?[a-zA-Z]|\{(?:[^{}\"'\n]|\[[\"'][^\"'\n]*[\"']\])*\}"
+               r"|\$\{[^}\n]*\}|\$\w+)")
 
 
 def template_pattern(prefixes: Iterable[str]) -> str:
@@ -84,7 +85,7 @@ def template_pattern(prefixes: Iterable[str]) -> str:
     (`get_%s_permissions"`), or a quoted prefix joined with `+` (`"tool_" + verb`). A bare
     `"get_"` in a comparison builds nothing, and neither does `_get_%s`."""
     alt = "|".join(re.escape(p) for p in sorted(prefixes, key=len, reverse=True))
-    return (rf"(?<![\w])(?:{alt}){PLACEHOLDER}\w*[\"'`]?"
+    return (rf"(?<!\w)(?:{alt}){PLACEHOLDER}\w*[^\s\"'`]*[\"'`]?"
             rf"|([\"'])(?:{alt})\1\s*\+")
 
 
@@ -95,7 +96,7 @@ def templates(matches: Iterable[str], prefixes: Iterable[str]) -> dict[str, set[
     ordered = sorted(prefixes, key=len, reverse=True)
     out: dict[str, set[str]] = {}
     for raw in matches:
-        concat = raw[:1] in "\"'"
+        concat = raw[:1] in ("\"", "'")
         text = raw[1:] if concat else raw
         pre = next((p for p in ordered if text.startswith(p)), None)
         if pre is None:
@@ -105,7 +106,12 @@ def templates(matches: Iterable[str], prefixes: Iterable[str]) -> dict[str, set[
             continue
         rest = re.sub(rf"^{PLACEHOLDER}", "", text[len(pre):])
         closed = rest[-1:] != "" and rest[-1] in "\"'`"
-        out.setdefault(pre, set()).add(rest[:-1] if closed else "*")
+        tail = rest[:-1] if closed else rest
+        if re.match(rf"\w*{PLACEHOLDER}", tail):
+            out.setdefault(pre, set()).add("*")  # a second placeholder (`get_%s_%s`): open
+        elif re.fullmatch(r"\w*", tail):
+            out.setdefault(pre, set()).add(tail if closed else "*")
+        # else it runs on past the name (`report_%s.json`) and builds no name of this shape
     return out
 
 

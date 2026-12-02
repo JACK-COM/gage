@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import attrfile, picker, repo, scope
+from . import attrfile, audit, picker, repo, scope
 from .cliutil import UsageError, confirm, repo_path, repo_paths
 from .repo import find_root
 
@@ -249,7 +249,9 @@ def _edit(a: argparse.Namespace, root: Path) -> int:
         existing = attrfile.entries(_read_attrs(target))
     except attrfile.AttrFileError as e:
         raise UsageError(f"{target}: {e}") from e
-    docs = [t for t in repo.tracked(root) if t.lower().endswith(scope.DOC_SUFFIXES)]
+    tracked = repo.tracked(root)
+    audit.configure(root, tracked, None)
+    docs = [t for t in tracked if scope.is_doc(t)]
     found = picker.candidates(docs)
     attrs = repo.attributes(
         root, [scope.probe(c) if d else c for c, d in found], scope.ATTRIBUTES
@@ -293,13 +295,14 @@ def cmd_scope(a: argparse.Namespace) -> int:
     if a.user or a.dry_run:
         raise UsageError("--user and --dry-run go with --mark or --edit")
     tracked = repo.tracked(root)
+    audit.configure(root, tracked, None)
     paths = repo_paths(a, root)
     if paths:
         sel = scope.Scope(tuple(paths), history=a.history)
         docs = [
             t
             for t in tracked
-            if t.lower().endswith(scope.DOC_SUFFIXES)
+            if scope.is_doc(t)
             and any(
                 p == "." or t == p or t.startswith(p.rstrip("/") + "/") for p in paths
             )
@@ -329,7 +332,7 @@ def cmd_scope(a: argparse.Namespace) -> int:
             else:
                 print(f"{LABELS[v.kind]:<12} {t}  {v.rule}")
         return 0
-    docs = [t for t in tracked if t.lower().endswith(scope.DOC_SUFFIXES)]
+    docs = [t for t in tracked if scope.is_doc(t)]
     attrs = repo.attributes(root, docs, scope.ATTRIBUTES)
     kinds: dict[str, list[str]] = {}
     for d in docs:

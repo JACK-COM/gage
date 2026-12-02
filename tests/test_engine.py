@@ -224,6 +224,13 @@ class ResolveTest(unittest.TestCase):
         self.assertTrue(resolve.assemblable("app_requests_total", shapes, words))
         self.assertFalse(resolve.assemblable("run_fast", shapes, words | {"fast"}))  # `_run_%s` builds _run_
 
+    def test_template_grammar_covers_go_verbs_subscripts_and_skips_non_name_tails(self) -> None:
+        code = ('a := fmt.Sprintf("list_%v", k)\nb = f"set_{d[\'k\']}"\nc = "report_%s.json" % k\n'
+                'e = "pair_%s_%s" % (x, y)\n')
+        pre = {"list_", "set_", "report_", "pair_"}
+        shapes = resolve.templates([m.group(0) for m in re.finditer(resolve.template_pattern(pre), code)], pre)
+        self.assertEqual(shapes, {"list_": {""}, "set_": {""}, "pair_": {"*"}})
+
 
 class AuditFixtureTest(unittest.TestCase):
     def test_every_finding_class(self) -> None:

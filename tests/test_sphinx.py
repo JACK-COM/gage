@@ -1,0 +1,56 @@
+"""Reading a Sphinx conf.py: parsed, never run."""
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "gage"))
+
+from gagelib import scope, sphinx  # noqa: E402
+
+
+class SuffixesTest(unittest.TestCase):
+    def test_literal_forms(self) -> None:
+        self.assertEqual(sphinx.suffixes('source_suffix = ".txt"\n'), ({".txt": "restructuredtext"}, True))
+        self.assertEqual(sphinx.suffixes("source_suffix = ['.rst', '.md']\n")[0],
+                         {".rst": "restructuredtext", ".md": "markdown"})
+        self.assertEqual(sphinx.suffixes('source_suffix = {".txt": "restructuredtext"}\n'
+                                         'source_suffix[".ipynb"] = "jupyter_notebook"\n')[0],
+                         {".txt": "restructuredtext", ".ipynb": "jupyter_notebook"})
+
+    def test_absent_is_the_default_and_computed_is_none(self) -> None:
+        self.assertEqual(sphinx.suffixes("extensions = []\n"), ({".rst": "restructuredtext"}, True))
+        self.assertEqual(sphinx.suffixes("import os\nsource_suffix = os.environ['S']\nextensions = []\n"), (None, True))
+
+    def test_a_settings_module_named_conf_is_not_sphinx(self) -> None:
+        self.assertFalse(sphinx.suffixes("DEBUG = True\nINSTALLED_APPS = []\n")[1])
+        self.assertFalse(sphinx.suffixes("def broken(:\n")[1])
+
+    def test_rules_scope_each_suffix_to_its_conf_directory(self) -> None:
+        r = sphinx.rules({"docs/conf.py": 'source_suffix = {".txt": "restructuredtext", ".ipynb": "nb"}\n',
+                          "app/conf.py": "DEBUG = True\n",
+                          "Doc/conf.py": "import x\nsource_suffix = x.S\nhtml_theme = 'a'\n"}, scope.DOC_SUFFIXES)
+        self.assertEqual((r.rst, r.other, set(r.confs)), ({"docs": (".txt",)}, {"docs": (".ipynb",)},
+                                                          {"Doc/conf.py", "docs/conf.py"}))
+        self.assertEqual(len(r.notes), 1)
+
+
+class ConfigureTest(unittest.TestCase):
+    def tearDown(self) -> None:
+        scope.configure({})
+
+    def test_extra_suffixes_are_docs_only_under_their_directory(self) -> None:
+        scope.configure({"docs": (".txt",)}, {"docs": (".ipynb",)}, ("docs/conf.py",))
+        self.assertTrue(scope.is_rst("docs/topics/sql.txt"))
+        self.assertFalse(scope.is_doc("requirements.txt"))
+        self.assertIn("docs/**/*.txt", scope.DOC_GLOBS)
+        self.assertIn("docs/conf.py", scope.NOT_CODE_GLOBS)
+        self.assertEqual(scope.unread(["docs/a.ipynb", "nb/b.ipynb"], scope.Scope()), ["docs/a.ipynb"])
+        scope.configure({})
+        self.assertFalse(scope.is_doc("docs/topics/sql.txt"))
+        self.assertNotIn("docs/**/*.txt", scope.DOC_GLOBS)
+
+
+if __name__ == "__main__":
+    unittest.main()

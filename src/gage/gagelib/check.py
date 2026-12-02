@@ -108,6 +108,7 @@ def _kept_on_rewrite(root: Path, base: str, base_files: set[str], candidates: li
 
 def run(root: Path, base: str, head: str, sel: scope.Scope) -> CheckResult:
     tracked = repo.tracked(root, head)
+    audit.configure(root, tracked, None if head == repo.INDEX else head)
     docs, left_out = audit.select(root, tracked, sel, rev=head)
     texts = repo.read_many(root, docs, head)
     found: list[mentions_mod.Mention] = []
