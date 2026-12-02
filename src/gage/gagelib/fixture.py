@@ -27,7 +27,8 @@ DOCS = {
         "Set `RetryPolicy.max_retries` before restarting.\n"
         "The old uploader is `src/legacy_upload.py`; helpers are in `src/old_name.py`.\n"
         "The policy is in `../src/retry.py`; jobs fire `before_job_start`; tools include `tool_run`.\n"
-        "Users load through `get_user`; reports lived in `reports/`.\n\n"
+        "Users load through `get_user`; reports lived in `reports/`.\n"
+        "Compression read `zlib_level` and reads `zlib_window`; the schema held `gen_field`.\n\n"
         "````markdown\n"
         "```python\n"
         "`example_only_name` inside a fence is not judged\n"
@@ -36,6 +37,9 @@ DOCS = {
         "With --noisy, prose like retry_limit and staleHelper gets read too.\n"
     ),
     "i18n/fr/guide.md": "Utilisez `RetryPolicy.max_retries` avant de redemarrer.\n",
+    # History documents cite removed code on purpose; read only with --history.
+    "CHANGELOG.md": "# Changelog\n\n- Renames `connectAccount`.\n",
+    "docs/release-notes/v2.md": "# v2\n\nDrops `get_user`.\n",
 }
 
 BEFORE = {
@@ -49,6 +53,15 @@ BEFORE = {
     "src/users.py": "def get_user(uid):\n    return uid\n",
     "reports/weekly.py": "def weekly():\n    return []\n",
     "config/app.yml": "database:\n  pool_size: 5\n",
+    # Not the repository's own code: a vendored library and a file .gitattributes marks
+    # generated. Both leave, and the names they held must not read as drift.
+    "third_party/zlib/deflate.go": "zlib_level = 1\n",
+    "gen/schema.go": "gen_field = 1\n",
+    ".gitattributes": "gen/** linguist-generated=true\n",
+    # `zlib_window` leaves the own code but the vendored library still ships it, so it
+    # stays live: presence counts bundled code even though history does not.
+    "src/compress.py": "zlib_window = 15\n",
+    "third_party/zlib/inflate.go": "zlib_window = 15\n",
 }
 
 AFTER = {
@@ -59,7 +72,8 @@ AFTER = {
     # `get_user` must stay certain drift: the negative control for the runtime test.
     "src/users.py": "def get_name(user):\n    return user\n",
 }
-DELETED = ("src/legacy_upload.py", "reports/weekly.py")
+DELETED = ("src/legacy_upload.py", "reports/weekly.py", "third_party/zlib/deflate.go", "gen/schema.go",
+           "src/compress.py")
 RENAMED = {"src/old_name.py": "src/new_name.py"}
 
 EXPECTED_DRIFT = {
@@ -74,6 +88,12 @@ EXPECTED_DRIFT = {
 EXPECTED_UNKNOWN = {
     ("README.md", "config/missing.yml"),
     ("docs/guide.md", "before_job_start"),
+    ("docs/guide.md", "zlib_level"),
+    ("docs/guide.md", "gen_field"),
+}
+EXPECTED_HISTORY_DRIFT = {
+    ("CHANGELOG.md", "connectAccount"),
+    ("docs/release-notes/v2.md", "get_user"),
 }
 EXPECTED_GENERATED = {("docs/guide.md", "tool_run")}
 EXPECTED_NOISY = {("docs/guide.md", "staleHelper")}
@@ -88,6 +108,11 @@ STAGED = {
     # `job_send` leaves the code as a literal while `"job_` and `send` remain, so the
     # check may not block on it: the staged twin of the audit's runtime case.
     "src/jobs.py": "verb = 'send'\nname = f\"job_{verb}\"\n",
+    # A vendor bump drops `zlib_window`, which a doc cites; only own code makes drift,
+    # so it must not block.
+    "third_party/zlib/inflate.go": "\n",
+    # The changelog line recording the removal must not block it.
+    "CHANGELOG.md": DOCS["CHANGELOG.md"] + "- Removes `RetryPolicy.backoff()`.\n",
 }
 STAGED_BEFORE = {"src/jobs.py": "job_send = 1\n", "docs/jobs.md": "Jobs run through `job_send`.\n"}
 EXPECTED_CHECK = {

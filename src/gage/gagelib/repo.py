@@ -112,8 +112,17 @@ def _globs(globs: Iterable[str], magic: str = "") -> list[str]:
     return [f":({magic}icase,glob){g}" for g in globs]
 
 
-def _pathspec(exclude: Iterable[str]) -> list[str]:
-    return ["--", ".", *_globs(exclude, "exclude,")]
+# Files .gitattributes marks as not the repository's own, in both spellings GitHub reads.
+# git reads attributes from the work tree, never from the commit searched: they cover
+# older commits only while the work tree's .gitattributes still marks those paths.
+_NOT_OWN = tuple(f":(exclude,attr:{a})" for a in (
+    "linguist-vendored", "linguist-vendored=true", "linguist-generated", "linguist-generated=true"))
+
+
+def _pathspec(exclude: Iterable[str], *, own: bool = False) -> list[str]:
+    """The code a search reads: everything but the `exclude` globs and, with `own`, the
+    files .gitattributes marks vendored or generated."""
+    return ["--", ".", *_globs(exclude, "exclude,"), *(_NOT_OWN if own else ())]
 
 
 def tracked(root: Path, rev: str | None = WORKTREE) -> list[str]:
@@ -205,7 +214,7 @@ def _history_start(root: Path, rev: str | None) -> list[str] | None:
 
 
 def present(root: Path, words: Iterable[str], exclude: Iterable[str], whole_word: bool = True,
-            rev: str | None = WORKTREE) -> set[str]:
+            rev: str | None = WORKTREE, *, own: bool = False) -> set[str]:
     """Which of `words` occur in any tracked text file outside the `exclude` globs, as
     whole words or as plain text. `git grep -o` reports one match per position, so a
     pattern that only ever occurs inside a longer one is missed on the first pass; each
@@ -215,7 +224,7 @@ def present(root: Path, words: Iterable[str], exclude: Iterable[str], whole_word
     while pending:
         hits: set[str] = set()
         for batch in _batches(sorted(pending)):
-            hits |= _grep_any(root, batch, whole_word, rev, exclude) & pending
+            hits |= _grep_any(root, batch, whole_word, rev, exclude, own) & pending
         if not hits:
             break
         found |= hits
@@ -258,7 +267,7 @@ def _has_pcre(root: Path) -> bool:
 
 
 def _grep_any(root: Path, words: list[str], whole_word: bool, rev: str | None,
-              exclude: Iterable[str]) -> set[str]:
+              exclude: Iterable[str], own: bool) -> set[str]:
     """Which of `words` `git grep -o` reports. git tries every `-F` pattern on every line
     in turn, so a thousand names over a large repository ran for most of an hour; one
     PCRE alternation runs in seconds. The lookarounds are `-w`'s own rule, and unlike
@@ -269,7 +278,7 @@ def _grep_any(root: Path, words: list[str], whole_word: bool, rev: str | None,
         args, stdin = ["-I", "-h", "-o", "-P", "-e", pattern], None
     else:
         args, stdin = ["-I", "-h", "-o", "-F", "-f", "-"] + (["-w"] if whole_word else []), "\n".join(words) + "\n"
-    out = _git(root, "grep", *args, *_at(rev), *_pathspec(exclude), ok=(0, 1), stdin=stdin)
+    out = _git(root, "grep", *args, *_at(rev), *_pathspec(exclude, own=own), ok=(0, 1), stdin=stdin)
     return set(out.decode("utf-8", "replace").split("\n"))
 
 
@@ -278,7 +287,8 @@ WORD = re.compile(r"[A-Za-z0-9_]+")
 
 def removals(root: Path, words: Iterable[str], exclude: Iterable[str], rev: str | None = WORKTREE) -> dict[str, Change]:
     """For each word, the newest commit whose diff removed a line holding it, from code
-    outside `exclude`. Called only for words the code no longer has, so that commit is
+    outside `exclude` and the files .gitattributes marks vendored or generated. Called
+    only for words the code no longer has, so that commit is
     when the word left the code. A word absent from the result was never in the code.
 
     One unfiltered pass over history, matched here. `git log -G` builds every diff anyway
@@ -294,7 +304,7 @@ def removals(root: Path, words: Iterable[str], exclude: Iterable[str], rev: str 
     in_hunk = False
     # closing() stops git as soon as every word resolves, or the loop raises
     with closing(_stream(root, "log", *start, "--format=%x00%H %cs", "-p", "-U0", "--no-color", "--no-textconv",
-                         "--no-ext-diff", "--no-show-signature", *_pathspec(exclude))) as lines:
+                         "--no-ext-diff", "--no-show-signature", *_pathspec(exclude, own=True))) as lines:
         for line in lines:
             if line.startswith("\0"):
                 sha, date = line[1:].split(" ", 1)
@@ -313,8 +323,9 @@ def removals(root: Path, words: Iterable[str], exclude: Iterable[str], rev: str 
 
 
 def path_changes(root: Path, rev: str | None = WORKTREE) -> list[tuple[str, Change]]:
-    """Every deleted or renamed path in history, newest first: (old path, change).
-    Read with -z, so a path holding a space, quote or non-ASCII letter arrives verbatim."""
+    """Every deleted or renamed path in history, newest first: (old path, change). A
+    vendored file was still a file of this repository, so every path counts. Read with
+    -z, so a path holding a space, quote or non-ASCII letter arrives verbatim."""
     start = _history_start(root, rev)
     if start is None:
         return []

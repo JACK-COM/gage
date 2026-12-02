@@ -32,6 +32,7 @@ class CheckResult:
     head: str
     docs: list[str]
     flags: list[Flag]
+    history_left_out: list[str]
 
 
 def _introduced(findings: list[resolve.Finding], present_head: set[str], root: Path, base: str) -> set[resolve.Finding]:
@@ -40,7 +41,9 @@ def _introduced(findings: list[resolve.Finding], present_head: set[str], root: P
     gone = {f: [s for s in f.mention.segments if s not in present_head]
             for f in findings if f.mention.kind == "name"}
     paths = [f.mention for f in findings if f.mention.kind == "path"]
-    present = repo.present(root, {s for segs in gone.values() for s in segs}, exclude=audit.CODE_ONLY, rev=base)
+    # only the base's own code: a vendor bump that drops a cited name adds no drift
+    present = repo.present(root, {s for segs in gone.values() for s in segs}, exclude=audit.OWN_CODE, rev=base,
+                           own=True)
     in_code = repo.present(root, resolve.path_texts(paths), exclude=audit.CODE_ONLY, whole_word=False, rev=base)
     dead_at_base = set(resolve.dead_paths(paths, repo.tracked(root, base), in_code))
     return {f for f in findings
@@ -88,4 +91,4 @@ def run(root: Path, base: str, head: str, sel: scope.Scope) -> CheckResult:
             flags.append(Flag(f, "cites-drift"))
         elif on_added and f.kind.startswith("unknown"):
             flags.append(Flag(f, "added-unknown"))
-    return CheckResult(root, base, head, docs, flags)
+    return CheckResult(root, base, head, docs, flags, scope.history_left_out(tracked, sel))

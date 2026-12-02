@@ -10,7 +10,11 @@ from . import mentions as mentions_mod
 from . import repo, resolve, scope
 from .model import Facts
 
-CODE_ONLY = scope.DOC_GLOBS  # the code a mention is checked against excludes every doc
+# A name is live wherever the repository ships it, bundled libraries included, but only a
+# change to its own code makes it drift: a vendor bump that drops a name a doc cites does
+# not, in `audit` or in `check`. Paths are another matter: a vendored file was still a file.
+CODE_ONLY = scope.DOC_GLOBS  # what presence searches: everything but the docs
+OWN_CODE = scope.NOT_CODE_GLOBS  # what removal history searches: no docs, no third-party files
 
 
 @dataclass(frozen=True)
@@ -21,6 +25,7 @@ class AuditResult:
     findings: list[resolve.Finding]
     unreadable: list[str]
     skipped: list[str]
+    history_left_out: list[str]
 
 
 def plan(root: Path, sel: scope.Scope) -> tuple[list[str], list[str]]:
@@ -57,7 +62,7 @@ def gather(root: Path, tracked: list[str], found: list[mentions_mod.Mention],
     present = repo.present(root, want, exclude=CODE_ONLY, rev=rev)
     in_code = repo.present(root, resolve.path_texts(found), exclude=CODE_ONLY, whole_word=False, rev=rev)
     subject = found if history_for is None else history_for
-    removed = repo.removals(root, resolve.words(subject) - present, exclude=CODE_ONLY, rev=rev)
+    removed = repo.removals(root, resolve.words(subject) - present, exclude=OWN_CODE, rev=rev)
     history = repo.path_changes(root, rev) if resolve.dead_paths(subject, tracked, in_code) else []
     parts = [p for name in removed for p in resolve.splits(name)]
     forms = {form: pre for pre, _ in parts for form in resolve.literal_forms(pre)}
@@ -71,4 +76,4 @@ def run(root: Path, sel: scope.Scope, noisy: bool = False,
     tracked, docs = planned or plan(root, sel)
     found, unreadable, skipped = read_docs(root, docs, noisy)
     findings = resolve.resolve(found, gather(root, tracked, found))
-    return AuditResult(root, docs, found, findings, unreadable, skipped)
+    return AuditResult(root, docs, found, findings, unreadable, skipped, scope.history_left_out(tracked, sel))

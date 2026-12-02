@@ -85,6 +85,21 @@ class ScopeTest(unittest.TestCase):
         self.assertNotIn("i18n/fr/a.md", scope.docs(self.TRACKED, scope.Scope(exclude=("i18n/**",))))
         self.assertEqual(scope.docs(self.TRACKED, scope.Scope(only=("i18n/**",))), ["i18n/fr/a.md"])
 
+    def test_history_docs_only_when_asked(self) -> None:
+        tracked = ["README.md", "CHANGELOG.md", "docs/release-notes/v2.md", "docs/changes-to-api.md"]
+        self.assertEqual(scope.docs(tracked, scope.Scope()), ["README.md", "docs/changes-to-api.md"])
+        self.assertEqual(scope.history_left_out(tracked, scope.Scope()), ["CHANGELOG.md", "docs/release-notes/v2.md"])
+        self.assertEqual(scope.docs(tracked, scope.Scope(history=True)), sorted(tracked))
+        self.assertEqual(scope.docs(tracked, scope.Scope(paths=("CHANGELOG.md",))), ["CHANGELOG.md"])
+        self.assertEqual(scope.docs(tracked, scope.Scope(paths=("docs/release-notes",))), ["docs/release-notes/v2.md"])
+        self.assertEqual(scope.history_left_out(tracked, scope.Scope(paths=("docs/",))), ["docs/release-notes/v2.md"])
+
+    def test_third_party_docs_only_when_asked(self) -> None:
+        tracked = ["README.md", "vendor/lib/README.md", "web/node_modules/x/README.md", "docs/vendor.md"]
+        self.assertEqual(scope.docs(tracked, scope.Scope()), ["README.md", "docs/vendor.md"])
+        self.assertEqual(scope.docs(tracked, scope.Scope(paths=("vendor/lib",))), ["vendor/lib/README.md"])
+        self.assertEqual(scope.docs(tracked, scope.Scope(paths=("vendor/lib/README.md",))), ["vendor/lib/README.md"])
+
 
 class ResolveTest(unittest.TestCase):
     def test_classes(self) -> None:

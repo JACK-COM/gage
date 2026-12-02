@@ -32,7 +32,7 @@ def _selector(a: argparse.Namespace, root: Path) -> scope.Scope:
         if not full.is_relative_to(root):
             raise UsageError(f"{p} is outside the repository at {root}")
         paths.append(full.relative_to(root).as_posix())
-    return scope.Scope(tuple(paths), tuple(a.only), tuple(a.exclude))
+    return scope.Scope(tuple(paths), tuple(a.only), tuple(a.exclude), history=a.history)
 
 
 def _confirm(prompt: str) -> bool:
@@ -106,6 +106,7 @@ def cmd_selftest(_: argparse.Namespace) -> int:
         plain = audit.run(root, scope.Scope()).findings
         loud = audit.run(root, scope.Scope(), noisy=True).findings
         narrowed = audit.run(root, scope.Scope(exclude=("i18n/**",))).findings
+        with_history = audit.run(root, scope.Scope(history=True)).findings
         base = repo.resolve_rev(root, "HEAD")
         flags = check.run(fixture.stage(root), base, repo.INDEX, scope.Scope()).flags
     checks: list[tuple[str, AbstractSet[tuple[str, ...]], AbstractSet[tuple[str, ...]]]] = [
@@ -115,6 +116,7 @@ def cmd_selftest(_: argparse.Namespace) -> int:
         ("--noisy prose", pairs(loud, lambda f: f.mention.noisy), fixture.EXPECTED_NOISY),
         ("--exclude i18n/**", pairs(narrowed, lambda f: f.certain),
          {e for e in fixture.EXPECTED_DRIFT if not e[0].startswith("i18n/")}),
+        ("--history", pairs(with_history, lambda f: f.certain), fixture.EXPECTED_DRIFT | fixture.EXPECTED_HISTORY_DRIFT),
         ("check on a staged change", {(fl.finding.mention.doc, fl.finding.mention.text, fl.reason) for fl in flags},
          fixture.EXPECTED_CHECK),
     ]
@@ -148,6 +150,7 @@ def parser() -> argparse.ArgumentParser:
     a.add_argument("paths", nargs="*", help="directories or files to audit (default: the whole repository)")
     a.add_argument("--only", action="append", default=[], metavar="GLOB", help="audit only docs matching GLOB")
     a.add_argument("--exclude", action="append", default=[], metavar="GLOB", help="leave out docs matching GLOB")
+    a.add_argument("--history", action="store_true", help="also read changelogs and release notes")
     a.add_argument("--noisy", action="store_true", help="also judge unmarked names in prose (never blocking)")
     a.add_argument("--json", action="store_true", help="print findings as JSON")
     a.add_argument("--plan", action="store_true", help="say what would be read, then stop")
@@ -160,6 +163,7 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("--staged", action="store_true", help="check staged work against HEAD (the default)")
     c.add_argument("--only", action="append", default=[], metavar="GLOB", help="check only docs matching GLOB")
     c.add_argument("--exclude", action="append", default=[], metavar="GLOB", help="leave out docs matching GLOB")
+    c.add_argument("--history", action="store_true", help="also read changelogs and release notes")
     c.add_argument("--json", action="store_true", help="print flags as JSON")
     c.add_argument("--root", help="start the repository search here (default: the current directory)")
     c.set_defaults(fn=cmd_check, paths=[])

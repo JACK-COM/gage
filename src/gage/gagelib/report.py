@@ -29,6 +29,13 @@ def _line(f: Finding) -> str:
     return f"  {m.doc}:{m.line}  `{m.text}`  {_why(f)}"
 
 
+def _history_note(left_out: list[str]) -> list[str]:
+    if not left_out:
+        return []
+    return [f"Left out {len(left_out)} history docs (changelogs, release notes), which cite removed code "
+            "on purpose; --history reads them."]
+
+
 def _section(title: str, rows: list[Finding]) -> list[str]:
     if not rows:
         return []
@@ -41,7 +48,7 @@ def text(r: AuditResult) -> str:
     generated = [f for f in r.findings if f.kind == "generated-name" and not f.mention.noisy]
     unknown = [f for f in r.findings if f.kind.startswith("unknown") and not f.mention.noisy]
     noisy = [f for f in r.findings if f.mention.noisy]
-    out = [f"gage audit: {len(r.docs)} docs, {len(r.mentions)} mentions in {r.root}"]
+    out = [f"gage audit: {len(r.docs)} docs, {len(r.mentions)} mentions in {r.root}", *_history_note(r.history_left_out)]
     out += _section("Drifted: the code had it, the docs still say it", drift)
     out += _section("Possibly built at runtime: check by hand", generated)
     out += _section("Never in this repository: another system's name, or a typo", unknown)
@@ -69,6 +76,7 @@ def as_json(r: AuditResult) -> str:
         } for f in r.findings],
         "unreadable": r.unreadable,
         "skipped": r.skipped,
+        "history_left_out": r.history_left_out,
     }, indent=2)
 
 
@@ -90,7 +98,7 @@ def check_text(r: CheckResult) -> str:
     block = sorted((fl for fl in r.flags if fl.blocking), key=lambda fl: (fl.finding.mention.doc, fl.finding.mention.line))
     warn = sorted((fl for fl in r.flags if not fl.blocking), key=lambda fl: (fl.finding.mention.doc, fl.finding.mention.line))
     head = "staged changes" if r.head == ":" else r.head[:9]
-    out = [f"gage check: {head} against {r.base[:9]}, {len(r.docs)} docs"]
+    out = [f"gage check: {head} against {r.base[:9]}, {len(r.docs)} docs", *_history_note(r.history_left_out)]
     if block:
         out += ["", f"Blocking: {len(block)}", *(_flag_line(fl) for fl in block)]
     if warn:
@@ -102,7 +110,7 @@ def check_text(r: CheckResult) -> str:
 
 def check_json(r: CheckResult) -> str:
     return json.dumps({
-        "base": r.base, "head": r.head, "docs": len(r.docs),
+        "base": r.base, "head": r.head, "docs": len(r.docs), "history_left_out": r.history_left_out,
         "flags": [{
             "doc": fl.finding.mention.doc, "line": fl.finding.mention.line, "text": fl.finding.mention.text,
             "reason": fl.reason, "blocking": fl.blocking, "kind": fl.finding.kind, "missing": fl.finding.missing,

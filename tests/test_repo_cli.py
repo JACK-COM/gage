@@ -59,6 +59,13 @@ class RepoTest(TempRepo):
         self.commit({"a.py": "\n"})
         self.assertEqual(set(repo.removals(self.root, words, exclude=())), set(words))
 
+    def test_attribute_marked_files_never_date_drift(self) -> None:
+        """Both spellings GitHub reads: bare `linguist-vendored` here, `=true` in the fixture."""
+        self.commit({".gitattributes": "lib/** linguist-vendored\n", "lib/x.js": "vendored_name = 1\n",
+                     "own.py": "own_name = 1\n"})
+        self.commit({"lib/x.js": "\n", "own.py": "\n"})
+        self.assertEqual(set(repo.removals(self.root, {"vendored_name", "own_name"}, exclude=())), {"own_name"})
+
     def test_newest_removal_wins_and_never_present_is_absent(self) -> None:
         self.commit({"a.py": "twice = 1\n"}, "add")
         self.commit({"a.py": "\n"}, "first removal")
@@ -170,6 +177,19 @@ class CliTest(TempRepo):
         self.assertEqual([(f["text"], f["kind"], f["certain"]) for f in data["findings"]],
                          [("old_name", "removed-name", True)])
         self.assertEqual(self.run_cli("audit", "--all")[0], 0)
+
+    def test_history_docs_are_counted_and_read_on_request(self) -> None:
+        self.commit({"CHANGELOG.md": "- Renames `old_name`.\n"})
+        _, out, _ = self.run_cli("audit", "--all")
+        self.assertIn("Left out 1 history docs", out)
+        self.assertNotIn("CHANGELOG.md:", out)
+        _, out, _ = self.run_cli("audit", "--all", "--json")
+        self.assertEqual(json.loads(out)["history_left_out"], ["CHANGELOG.md"])
+        _, out, _ = self.run_cli("audit", "--all", "--history")
+        self.assertNotIn("Left out", out)
+        self.assertIn("CHANGELOG.md:1", out)
+        code, out, _ = self.run_cli("check", "HEAD~1..HEAD", "--json", "--root", str(self.root))
+        self.assertEqual((code, json.loads(out)["history_left_out"]), (0, ["CHANGELOG.md"]))
 
     def test_path_outside_the_repository(self) -> None:
         code, _, err = self.run_cli("audit", "/")
