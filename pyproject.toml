@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gage"
+dynamic = ["version"]
+description = "Finds documentation that no longer matches the code under it."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = []
+
+[project.scripts]
+gage = "gage.gage:main"
+
+[project.urls]
+Homepage = "https://github.com/JACK-COM/gage"
+
+[tool.setuptools.dynamic]
+version = {attr = "gage.gagelib.__version__"}
+
+[tool.mypy]
+# `make typecheck`. gage.py puts its own directory on the path, so src/gage is the import root.
+python_version = "3.11"
+files = ["src/gage"]
+mypy_path = "src/gage"
+explicit_package_bases = true
+ignore_missing_imports = true
+check_untyped_defs = true
+disallow_untyped_defs = true
