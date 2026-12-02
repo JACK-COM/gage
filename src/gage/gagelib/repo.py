@@ -1,16 +1,18 @@
 """The git adapter: the only module that runs git. Everything else takes plain data, so
-the engine runs on fixture repositories in tests.
+the engine runs on fixture repositories in tests. Gage only reads; nothing here writes.
 
-Every call scrubs the caller's GIT_* environment. Inside a git hook, git exports
-GIT_INDEX_FILE and GIT_DIR; a child git inheriting them reads or writes the outer
-repository's index whatever `-C` says, which corrupts a commit in progress."""
+Every call scrubs the caller's GIT_* environment, because inside a git hook git exports
+GIT_DIR and GIT_INDEX_FILE, and a child git inheriting them reads another repository's
+state whatever `-C` says. One variable is passed back: a GIT_INDEX_FILE inside the very
+repository being read. `git commit -a` runs its hooks against a temporary index there,
+and a pre-commit `gage check --staged` must read that index, not the stale real one."""
 from __future__ import annotations
 
 import os
 import re
 import subprocess
 from collections.abc import Generator, Iterable
-
+from functools import lru_cache
 from pathlib import Path
 
 from .model import Change
@@ -20,9 +22,28 @@ class RepoError(RuntimeError):
     """Git refused or is missing; the message is fit to print."""
 
 
-def clean_env() -> dict[str, str]:
+def scrubbed() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env["LC_ALL"] = "C"
+    return env
+
+
+@lru_cache(maxsize=16)
+def _git_dir(root: Path) -> Path | None:
+    run = subprocess.run(["git", "-C", str(root), "rev-parse", "--absolute-git-dir"],
+                         capture_output=True, env=scrubbed())
+    return Path(run.stdout.decode().strip()).resolve() if run.returncode == 0 else None
+
+
+def clean_env(root: Path | None = None) -> dict[str, str]:
+    """The environment for a git call reading `root`."""
+    env = scrubbed()
+    index = os.environ.get("GIT_INDEX_FILE")
+    if index and root is not None:
+        path = Path(index) if os.path.isabs(index) else Path.cwd() / index
+        git_dir = _git_dir(root)
+        if git_dir and path.resolve().is_relative_to(git_dir):
+            env["GIT_INDEX_FILE"] = str(path.resolve())
     return env
 
 
@@ -32,7 +53,7 @@ def _cmd(root: Path | None, args: tuple[str, ...]) -> list[str]:
 
 def _git(root: Path | None, *args: str, ok: tuple[int, ...] = (0,), stdin: str | None = None) -> bytes:
     try:
-        run = subprocess.run(_cmd(root, args), capture_output=True, env=clean_env(),
+        run = subprocess.run(_cmd(root, args), capture_output=True, env=clean_env(root),
                              input=stdin.encode("utf-8") if stdin is not None else None)
     except FileNotFoundError as e:
         raise RepoError("git is not installed or not on PATH") from e
@@ -45,7 +66,7 @@ def _stream(root: Path, *args: str) -> Generator[str, None, None]:
     """Lines of a long git output, read as they come instead of buffered whole."""
     try:
         proc = subprocess.Popen(_cmd(root, args), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                env=clean_env())
+                                env=clean_env(root))
     except FileNotFoundError as e:
         raise RepoError("git is not installed or not on PATH") from e
     assert proc.stdout is not None
@@ -85,6 +106,15 @@ def _at(rev: str | None) -> list[str]:
     return ["--cached"] if rev == INDEX else [rev]
 
 
+def _globs(globs: Iterable[str], magic: str = "") -> list[str]:
+    """Pathspecs for doc globs, case-insensitive like the doc selector (`NOTES.MD`)."""
+    return [f":({magic}icase,glob){g}" for g in globs]
+
+
+def _pathspec(exclude: Iterable[str]) -> list[str]:
+    return ["--", ".", *_globs(exclude, "exclude,")]
+
+
 def tracked(root: Path, rev: str | None = WORKTREE) -> list[str]:
     """Every tracked path at `rev`, repository-relative with forward slashes. Untracked
     and ignored files are not part of the record, so they are never read."""
@@ -95,18 +125,12 @@ def tracked(root: Path, rev: str | None = WORKTREE) -> list[str]:
     return [p for p in out.decode("utf-8", "replace").split("\0") if p]
 
 
-def read(root: Path, path: str, rev: str | None = WORKTREE) -> str:
-    """A tracked file's text at `rev`."""
-    if rev is None:
-        return (root / path).read_text(encoding="utf-8-sig")
-    spec = f":{path}" if rev == INDEX else f"{rev}:{path}"
-    return _git(root, "show", spec).decode("utf-8-sig")
-
-
 def read_many(root: Path, paths: list[str], rev: str) -> dict[str, str]:
     """Many files' text at `rev` (INDEX or a commit) through one `git cat-file --batch`,
     so a check over thousands of docs starts one process, not thousands. A path the
-    revision lacks is left out."""
+    revision lacks is left out, and so is one holding a newline, which the batch protocol
+    cannot carry."""
+    paths = [p for p in paths if "\n" not in p]
     if not paths:
         return {}
     specs = [f":{p}" if rev == INDEX else f"{rev}:{p}" for p in paths]
@@ -125,31 +149,48 @@ def read_many(root: Path, paths: list[str], rev: str) -> dict[str, str]:
     return texts
 
 
-def merge_base(root: Path, a: str, b: str) -> str:
-    return _git(root, "merge-base", a, b).decode().strip()
-
-
 def resolve_rev(root: Path, rev: str) -> str:
-    """A commit's full hash, or a RepoError naming what git could not find."""
-    return _git(root, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}").decode().strip()
+    """A commit's full hash."""
+    try:
+        return _git(root, "rev-parse", "--verify", "--quiet", "--end-of-options",
+                    f"{rev}^{{commit}}").decode().strip()
+    except RepoError as e:
+        raise RepoError(f"no commit named {rev!r} in this repository") from e
+
+
+def merge_base(root: Path, a: str, b: str) -> str:
+    try:
+        return _git(root, "merge-base", a, b).decode().strip()
+    except RepoError as e:
+        raise RepoError(f"{a[:9]} and {b[:9]} share no history here; a shallow CI clone needs "
+                        "its full history fetched (fetch-depth: 0)") from e
+
+
+def empty_tree(root: Path) -> str:
+    """The empty tree's id in this repository's hash format, the base before a first commit."""
+    return _git(root, "hash-object", "-t", "tree", "--stdin", stdin="").decode().strip()
 
 
 def added_lines(root: Path, base: str, head: str | None, globs: Iterable[str]) -> dict[str, set[int]]:
     """Lines each matching file gains between `base` and `head` (INDEX for what is staged),
-    by their numbers at `head`."""
+    by their numbers at `head`. File names come from `--name-only -z`, matched to patches by
+    order, so no patch header is parsed: a path with a space or quote, or a user's diff
+    prefix settings, cannot hide a file. Renames are followed, so a moved doc gains only the
+    lines its move changed."""
     target = ["--cached", base] if head == INDEX else [base, *([head] if head else [])]
-    out = _git(root, "diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames", *target,
-               "--", *[f":(glob){g}" for g in globs])
+    common = ["-M", "--no-color", "--no-ext-diff", "--no-textconv", *target, "--", *_globs(globs)]
+    names = [n for n in _git(root, "diff", "--name-only", "-z", *common).decode("utf-8", "replace").split("\0") if n]
+    patch = _git(root, "diff", "-U0", "--src-prefix=a/", "--dst-prefix=b/", *common)
     lines: dict[str, set[int]] = {}
-    current = ""
-    for line in out.decode("utf-8", "replace").split("\n"):
-        if line.startswith("+++ "):
-            current = line[6:] if line.startswith("+++ b/") else ""
-        elif line.startswith("@@") and current:
+    index = -1
+    for line in patch.decode("utf-8", "replace").split("\n"):
+        if line.startswith("diff --git "):
+            index += 1
+        elif line.startswith("@@ ") and 0 <= index < len(names):
             new = line.split(" ")[2]  # +start[,count]
             start, _, count = new[1:].partition(",")
             n = int(count) if count else 1
-            lines.setdefault(current, set()).update(range(int(start), int(start) + n))
+            lines.setdefault(names[index], set()).update(range(int(start), int(start) + n))
     return lines
 
 
@@ -160,10 +201,6 @@ def _history_start(root: Path, rev: str | None) -> list[str] | None:
         return [rev]
     has_head = _git(root, "rev-parse", "--verify", "--quiet", "HEAD", ok=(0, 1)).strip()
     return ["HEAD"] if has_head else None
-
-
-def _pathspec(exclude: Iterable[str]) -> list[str]:
-    return ["--", "."] + [f":(exclude,glob){g}" for g in exclude]
 
 
 def present(root: Path, words: Iterable[str], exclude: Iterable[str], whole_word: bool = True,

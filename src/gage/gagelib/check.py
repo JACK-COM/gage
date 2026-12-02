@@ -34,16 +34,17 @@ class CheckResult:
     flags: list[Flag]
 
 
-def _introduced(findings: list[resolve.Finding], root: Path, base: str) -> set[resolve.Finding]:
-    """Findings whose missing name or path the code still had at `base`."""
-    names = {f.missing for f in findings if f.mention.kind == "name"}
+def _introduced(findings: list[resolve.Finding], present_head: set[str], root: Path, base: str) -> set[resolve.Finding]:
+    """Findings for which the code at `base` still had a name segment, or the path, that
+    is missing at the head of the change: this change took it away."""
+    gone = {f: [s for s in f.mention.segments if s not in present_head]
+            for f in findings if f.mention.kind == "name"}
     paths = [f.mention for f in findings if f.mention.kind == "path"]
-    base_tracked = repo.tracked(root, base)
-    present = repo.present(root, names, exclude=audit.CODE_ONLY, rev=base)
+    present = repo.present(root, {s for segs in gone.values() for s in segs}, exclude=audit.CODE_ONLY, rev=base)
     in_code = repo.present(root, resolve.path_texts(paths), exclude=audit.CODE_ONLY, whole_word=False, rev=base)
-    dead_at_base = set(resolve.dead_paths(paths, base_tracked, in_code))
+    dead_at_base = set(resolve.dead_paths(paths, repo.tracked(root, base), in_code))
     return {f for f in findings
-            if (f.mention.kind == "name" and f.missing in present)
+            if (f.mention.kind == "name" and any(s in present for s in gone[f]))
             or (f.mention.kind == "path" and f.mention not in dead_at_base)}
 
 
@@ -70,10 +71,12 @@ def run(root: Path, base: str, head: str, sel: scope.Scope) -> CheckResult:
     for doc in docs:
         if doc in texts:
             found.extend(mentions_mod.extract(doc, texts[doc]))
-    findings = resolve.resolve(found, audit.gather(root, tracked, found, rev=head))
-    introduced = _introduced(findings, root, base)
-    built = _maybe_built(introduced, root, head)
     added = repo.added_lines(root, base, head, scope.DOC_GLOBS)
+    on_added_lines = [m for m in found if m.line in added.get(m.doc, set())]
+    facts = audit.gather(root, tracked, found, rev=head, history_for=on_added_lines)
+    findings = resolve.resolve(found, facts)
+    introduced = _introduced(findings, facts.present, root, base)
+    built = _maybe_built(introduced, root, head)
     flags = []
     for f in findings:
         on_added = f.mention.line in added.get(f.mention.doc, set())

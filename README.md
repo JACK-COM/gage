@@ -54,17 +54,19 @@ pre-commit:
       run: gage check --staged
 ```
 
-In CI, compare the pull request with its target branch from their merge base:
+In CI, compare the pull request with its target branch from their merge base. A shallow clone has no merge base, so fetch full history first (`fetch-depth: 0` on GitHub's checkout action):
 
 ```
 gage check origin/main...HEAD
 ```
 
+`check` exits 1 when anything blocks, 0 otherwise, and 2 on a usage or repository error, such as a range naming no commit. Inside a pre-commit hook it reads the index git hands the hook, so `git commit -a` is checked as committed.
+
 Any hook runner works the same way: Gage is a command with an exit code.
 
 ## Requirements
 
-Python 3.11 or later and git. Gage reads only tracked files: the docs from the working tree, so uncommitted edits count, and the code through `git grep` and `git log`. It ignores any `GIT_*` variables it inherits, so it is safe to run inside a git hook.
+Python 3.11 or later and git. Gage reads only tracked files, and never writes. `audit` reads the docs from the working tree, so uncommitted edits count; `check` reads the index or the commits it compares, so unstaged edits never decide a commit. Code is read through `git grep` and `git log`. Gage ignores the `GIT_*` variables it inherits except a hook's own index, so it is safe inside a git hook.
 
 ## Status
 

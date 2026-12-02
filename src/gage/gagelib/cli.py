@@ -1,9 +1,9 @@
 """The command line: argument parsing and exit codes only. Each verb hands a Scope to the
 engine and a result to the reporter.
 
-Exit codes: 0 ran clean (or drift found without --fail-on-drift), 1 drift found with
---fail-on-drift, a check that blocks, or a failed selftest, 2 a usage or repository error, 3 declined at the
-confirmation prompt, 130 interrupted."""
+Exit codes: 0 ran clean, or found drift without --fail-on-drift; 1 found drift with
+--fail-on-drift, a check that blocks, or a failed selftest; 2 a usage or repository error;
+3 declined at the confirmation prompt; 130 interrupted."""
 from __future__ import annotations
 
 import argparse
@@ -65,9 +65,6 @@ def cmd_audit(a: argparse.Namespace) -> int:
     return 1 if a.fail_on_drift and drifted else 0
 
 
-EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # git's empty tree, for a first commit
-
-
 def _ends(root: Path, spec: str | None, staged: bool) -> tuple[str, str]:
     """(base, head) for a check: staged work against HEAD by default; `a..b` from a to b;
     `a...b` from their merge base, as a pull request compares; a lone `a` from a to HEAD."""
@@ -75,7 +72,7 @@ def _ends(root: Path, spec: str | None, staged: bool) -> tuple[str, str]:
         try:
             return repo.resolve_rev(root, "HEAD"), repo.INDEX
         except RepoError:
-            return EMPTY_TREE, repo.INDEX
+            return repo.empty_tree(root), repo.INDEX
     if "..." in spec:
         a, b = spec.split("...", 1)
         head = repo.resolve_rev(root, b or "HEAD")
@@ -93,7 +90,7 @@ def cmd_check(a: argparse.Namespace) -> int:
     try:
         base, head = _ends(root, a.range, a.staged)
     except RepoError as e:
-        raise UsageError(f"cannot read the range {a.range!r}: {e}") from e
+        raise UsageError(f"cannot check {a.range!r}: {e}") from e
     result = check.run(root, base, head, _selector(a, root))
     print(report.check_json(result) if a.json else report.check_text(result))
     return 1 if any(fl.blocking for fl in result.flags) else 0

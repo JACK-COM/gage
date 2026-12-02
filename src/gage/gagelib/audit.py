@@ -49,14 +49,16 @@ def read_docs(root: Path, docs: list[str], noisy: bool) -> tuple[list[mentions_m
 
 
 def gather(root: Path, tracked: list[str], found: list[mentions_mod.Mention],
-           rev: str | None = repo.WORKTREE) -> Facts:
+           rev: str | None = repo.WORKTREE, history_for: list[mentions_mod.Mention] | None = None) -> Facts:
     """Everything `resolve` needs about these mentions, from the code at `rev` and its
-    history. History is read only for what the code lacks, so its cost follows the drift."""
+    history. History is read only for what the code lacks, and only for `history_for`
+    when given (a check needs it for added lines alone), so its cost follows the drift."""
     want = resolve.words(found)
     present = repo.present(root, want, exclude=CODE_ONLY, rev=rev)
     in_code = repo.present(root, resolve.path_texts(found), exclude=CODE_ONLY, whole_word=False, rev=rev)
-    removed = repo.removals(root, want - present, exclude=CODE_ONLY, rev=rev)
-    history = repo.path_changes(root, rev) if resolve.dead_paths(found, tracked, in_code) else []
+    subject = found if history_for is None else history_for
+    removed = repo.removals(root, resolve.words(subject) - present, exclude=CODE_ONLY, rev=rev)
+    history = repo.path_changes(root, rev) if resolve.dead_paths(subject, tracked, in_code) else []
     parts = [p for name in removed for p in resolve.splits(name)]
     forms = {form: pre for pre, _ in parts for form in resolve.literal_forms(pre)}
     seen = repo.present(root, forms, exclude=CODE_ONLY, whole_word=False, rev=rev)

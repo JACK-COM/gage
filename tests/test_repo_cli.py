@@ -166,7 +166,62 @@ class CheckTest(TempRepo):
     def test_bad_range(self) -> None:
         code, out = self.run_check("no-such-ref..HEAD")
         self.assertEqual(code, 2)
-        self.assertIn("cannot read the range", out)
+        self.assertIn("no commit named 'no-such-ref'", out)
+
+
+class CheckDiffTest(CheckTest):
+    """The ways an added doc line could slip past the diff reader."""
+
+    def stage(self, files: dict[str, str]) -> None:
+        for rel, body in files.items():
+            (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / rel).write_text(body, encoding="utf-8")
+        git(self.root, "add", "-A")
+
+    def drift_old_name(self) -> None:
+        self.commit({"a.py": "def keep_name():\n    pass\n"}, "drop old_name")
+
+    def reasons(self, *args: str) -> list[tuple[str, str]]:
+        code, out = self.run_check("--json", *args)
+        return [(f["doc"], f["reason"]) for f in json.loads(out)["flags"]]
+
+    def test_added_line_citing_old_drift_blocks_in_awkward_paths(self) -> None:
+        self.drift_old_name()
+        docs = ["my docs/spa ce.md", 'q"uote.md', "NOTES.MD"]
+        self.stage({d: "See `old_name`.\n" for d in docs})
+        self.assertEqual(sorted(self.reasons()), sorted((d, "cites-drift") for d in docs))
+
+    def test_user_diff_prefix_settings_change_nothing(self) -> None:
+        self.drift_old_name()
+        self.stage({"NOTES.md": "See `old_name`.\n"})
+        for key in ("diff.mnemonicPrefix", "diff.noprefix"):
+            git(self.root, "config", key, "true")
+            self.assertEqual(self.reasons(), [("NOTES.md", "cites-drift")], key)
+            git(self.root, "config", "--unset", key)
+
+    def test_pure_doc_rename_adds_nothing(self) -> None:
+        self.drift_old_name()
+        git(self.root, "mv", "README.md", "GUIDE.md")
+        self.assertEqual(self.reasons(), [])
+
+    def test_added_unknown_warns_without_blocking(self) -> None:
+        self.stage({"NEW.md": "Call `never_was_here`.\n"})
+        code, out = self.run_check()
+        self.assertEqual(code, 0)
+        self.assertIn("never_was_here", out)
+
+    def test_reads_the_hook_index_of_git_commit_a(self) -> None:
+        """`git commit -a` hands its hook a temporary index inside .git; read that one."""
+        self.drift_old_name()
+        (self.root / "README.md").write_text("Use `keep_name`.\nAlso `old_name` again.\n", encoding="utf-8")
+        tmp_index = self.root / ".git" / "next-index-test.lock"
+        env = {**repo.scrubbed(), "GIT_INDEX_FILE": str(tmp_index)}
+        subprocess.run(["git", "-C", str(self.root), "read-tree", "HEAD"], env=env, check=True)
+        subprocess.run(["git", "-C", str(self.root), "add", "README.md"], env=env, check=True)
+        with mock.patch.dict(os.environ, {"GIT_INDEX_FILE": ".git/next-index-test.lock"}), \
+                mock.patch("os.getcwd", return_value=str(self.root)):
+            self.assertEqual(self.reasons(), [("README.md", "cites-drift")])
+        self.assertEqual(self.reasons(), [], "the real index holds no staged change")
 
 
 class FirstCommitTest(unittest.TestCase):
