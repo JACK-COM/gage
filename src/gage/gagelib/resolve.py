@@ -19,7 +19,7 @@ DRIFTED = ("removed-name", "removed-path")
 @dataclass(frozen=True)
 class Finding:
     mention: Mention
-    kind: str              # "removed-name", "removed-path", "generated-name", "ambiguous-path",
+    kind: str              # "removed-name", "removed-path", "generated-name", "foreign-name", "ambiguous-path",
                            # "unknown-name", "unknown-own", "unknown-built", "unknown-in-tree" or
                            # "unknown-path"
     missing: str           # the segment or path the code lacks
@@ -35,6 +35,24 @@ class Finding:
     def noted(self) -> bool:
         """Drift a removal note cites on purpose ("`X` is removed"): a person checks it."""
         return self.kind in DRIFTED and self.mention.noted and not self.mention.noisy
+
+
+def module_qualifier(m: Mention, segment: str, packages: set[str]) -> str | None:
+    """The qualifier of a dotted name whose `segment` left the code, when the qualifier could
+    be another project's module: all lowercase and not this repository's own package
+    (`httplib` in `httplib.IncompleteRead`). None for an unqualified name, a class or
+    object qualifier (`RetryPolicy.max_retries`) or the repository's own package."""
+    segs = m.segments
+    if segment not in segs[1:] or segs[0] in packages or not segs[0].islower():
+        return None
+    return segs[0]
+
+
+def held_under(qualifier: str, paths: Iterable[str]) -> bool:
+    """Whether a path names the qualifier as a directory or a file stem (`httplib.py`,
+    `httplib/`): the evidence that a removed name was the qualifier's, not a namesake's."""
+    q = qualifier.lower().replace("-", "_")
+    return any(part.rsplit(".", 1)[0].replace("-", "_") == q for p in paths for part in p.lower().split("/"))
 
 
 def words(mentions: Iterable[Mention]) -> set[str]:
@@ -55,10 +73,12 @@ def splits(name: str) -> list[tuple[str, str]]:
 
 
 def literal_forms(prefix: str) -> list[str]:
-    """How a prefix looks when code builds a name from it: opening a string or template
-    (`"tool_`, `'tool_`, `` `tool_ ``) or followed by a placeholder (`tool_{`, `tool_%`,
-    `tool_$`). A bare `tool_` inside another identifier is not evidence."""
-    return [f'"{prefix}', f"'{prefix}", f"`{prefix}", f"{prefix}{{", f"{prefix}%", f"{prefix}$"]
+    """How a prefix looks when code builds a name from it: opening a string (`"tool_`,
+    `'tool_`) or followed by a placeholder (`tool_{`, `tool_%`, `tool_$`). A bare `tool_`
+    inside another identifier is not evidence, and neither is a backtick before it: a
+    template literal that builds a name carries `${`, while a docstring's ``tool_x``
+    literal would otherwise read as one."""
+    return [f'"{prefix}', f"'{prefix}", f"{prefix}{{", f"{prefix}%", f"{prefix}$"]
 
 
 def assemblable(name: str, literal_prefixes: set[str], suffixes: set[str]) -> bool:
@@ -178,6 +198,8 @@ def resolve(mentions: list[Mention], facts: Facts) -> list[Finding]:
         drifted = next((s for s in gone if s in facts.removed), None)
         if drifted and assemblable(drifted, facts.literal_prefixes, facts.suffixes):
             out.append(Finding(m, "generated-name", drifted, facts.removed[drifted]))
+        elif drifted and m.text in facts.foreign and not m.noted:
+            out.append(Finding(m, "foreign-name", drifted, facts.removed[drifted]))
         elif drifted:
             out.append(Finding(m, "removed-name", drifted, facts.removed[drifted]))
         elif "." in m.text and m.text.split(".", 1)[0] in facts.packages:

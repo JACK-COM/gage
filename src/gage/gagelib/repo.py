@@ -335,6 +335,35 @@ def _grep_any(root: Path, words: list[str], whole_word: bool, rev: str | None,
 WORD = re.compile(r"[A-Za-z0-9_]+")
 
 
+@lru_cache(maxsize=4096)
+def _holders(root: Path, word: str, rev: str, exclude: tuple[str, ...]) -> tuple[str, ...]:
+    out = _git(root, "grep", "-I", "-l", "-w", "-F", "-e", word, rev, *_pathspec(exclude), ok=(0, 1))
+    return tuple(line.split(":", 1)[1] for line in out.decode("utf-8", "replace").splitlines() if ":" in line)
+
+
+def holders(root: Path, word: str, rev: str, exclude: Iterable[str]) -> list[str]:
+    """The files outside `exclude` holding `word` as a whole word at `rev`; cached, since
+    every mention citing one removed name asks the same question."""
+    return list(_holders(root, word, rev, tuple(exclude)))
+
+
+@lru_cache(maxsize=1024)
+def imports(root: Path, module: str, rev: str, exclude: tuple[str, ...]) -> bool:
+    """Whether the code at `rev` imports `module` by that name (`import httplib`, `from
+    urllib import x`, `... as httplib`, `require('fs')`, `from 'fs'`): the evidence that a
+    qualifier names another project's module rather than a variable or a config section.
+    Without PCRE the answer is False, so the rule falls back to blocking."""
+    if not _has_pcre(root):
+        return False
+    q = re.escape(module)
+    # The module itself, at a line's start: `from django.conf import settings` imports an
+    # object named settings from the repository's own package, never a module by that name.
+    pattern = (rf"^\s*(?:import|from)\s+{q}(?![\w.])|\bimport\s+[\w.]+\s+as\s+{q}(?![\w])"
+               rf"|require\(\s*['\"]{q}['\"]|from\s+['\"]{q}['\"]")
+    out = _git(root, "grep", "-I", "-l", "-P", "-e", pattern, rev, *_pathspec(exclude), ok=(0, 1))
+    return bool(out.strip())
+
+
 # Files whose deletion takes no name out of the code: a working file or a fixture of data
 # deleted whole. A name edited out of one that stays (a config key dropped) still counts.
 # A data file renamed and edited (git's rename detection) still counts, since it may be a

@@ -7,10 +7,10 @@ from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from typing import Literal
 
-DOC_SUFFIXES = (".md", ".mdx", ".markdown")
+DOC_SUFFIXES = (".md", ".mdx", ".markdown", ".rst")
 # Doc formats Gage does not read yet; a run names how many it passed over, so a clean
 # result over them is never mistaken for a checked one.
-UNREAD_SUFFIXES = (".rst", ".adoc", ".asciidoc")
+UNREAD_SUFFIXES = (".adoc", ".asciidoc")
 
 # Globs that keep documentation out of the code a mention is checked against: a name
 # found only in other docs is still a name the code does not have. `:(glob)**/` matches

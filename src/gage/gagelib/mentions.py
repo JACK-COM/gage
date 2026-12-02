@@ -131,6 +131,9 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
     follow CommonMark: the closer uses the opener's character, is at least as long, and
     carries no info string; a backtick opener whose info string holds a backtick is not
     a fence."""
+    if doc.lower().endswith(".rst"):
+        from . import rst  # rst builds on this module's classify, so it imports here
+        return rst.extract(doc, text, noisy)
     out: list[Mention] = []
     fence: tuple[str, int] | None = None
     section: int | None = None  # the level of the removal heading whose section this is

@@ -503,7 +503,7 @@ class UnknownAndFormatTest(TempRepo):
                      "src/acme/errors.py": "class Gone(Exception):\n    pass\n",
                      "docs/api.md": "Use `acme.Client` and `acme.Mounts`; read `server.pem`; see `other_lib_name`.\n"
                                     "\n::: acme.Gone\n\n    ::: acme.Indented\n",
-                     "docs/ref.rst": "``acme.Client``\n"}, "one")
+                     "docs/ref.adoc": "`acme.Client`\n"}, "one")
 
     def test_own_package_names_show_and_others_are_counted(self) -> None:
         out = self.audit("--all")
@@ -522,11 +522,11 @@ class UnknownAndFormatTest(TempRepo):
         self.assertIn("`acme.Indented`", out)
 
     def test_unread_formats_follow_the_selection(self) -> None:
-        self.commit({"vendor/lib/x.rst": "x\n", "CHANGELOG.rst": "x\n"}, "two")
-        self.assertIn("Not read: 1 reStructuredText or AsciiDoc doc (docs/ref.rst)", self.audit("--all"))
+        self.commit({"vendor/lib/x.adoc": "x\n", "CHANGELOG.adoc": "x\n"}, "two")
+        self.assertIn("Not read: 1 AsciiDoc doc (docs/ref.adoc)", self.audit("--all"))
         self.assertNotIn("Not read", self.audit("--all", "--exclude", "docs/**"))
         self.assertNotIn("Not read", self.audit("--only", "README.md"))
-        self.assertIn("CHANGELOG.rst", self.audit("--all", "--history"))
+        self.assertIn("CHANGELOG.adoc", self.audit("--all", "--history"))
 
     def test_a_missing_path_under_a_real_directory_shows_unless_ignored(self) -> None:
         self.commit({".gitignore": "data/raw/\n", "data/keep.txt": "x\n",
@@ -540,10 +540,50 @@ class UnknownAndFormatTest(TempRepo):
         self.assertEqual(resolve.packages(tracked), {"acme", "my_pkg", "foo_bar", "vite"})
 
     def test_unread_formats_are_named_and_never_called_clean(self) -> None:
-        self.assertIn("Not read: 1 reStructuredText or AsciiDoc doc ", self.audit("--all"))
-        out = self.audit("docs/ref.rst")
+        self.assertIn("Not read: 1 AsciiDoc doc ", self.audit("--all"))
+        out = self.audit("docs/ref.adoc")
         self.assertIn("No docs read, so nothing was checked.", out)
         self.assertNotIn("No drift found", out)
+
+
+class ForeignQualifierTest(TempRepo):
+    """A lowercase qualifier naming no file that held the removed segment is another
+    project's module: a person checks it. One that names such a file, or a class, blocks."""
+
+    def check(self) -> tuple[int, str]:
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            code = cli.main(["check", "HEAD~1..HEAD", "--root", str(self.root)])
+        return code, out.getvalue()
+
+    audit = UnknownAndFormatTest.audit
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.commit({"vendored/http.py": "import httplib\n\nclass IncompleteRead:\n    pass\n",
+                     "acme/api.py": "def send_request():\n    pass\n",
+                     "acme/httpx.py": "class Timeout:\n    pass\n",
+                     "acme/retry.py": "class RetryPolicy:\n    max_tries = 3\n",
+                     "docs/a.md": "Catch `httplib.IncompleteRead`, `httpx.Timeout` and `RetryPolicy.max_tries`; "
+                                  "call `client.send_request()`.\n"}, "one")
+
+    def test_a_namesake_warns_and_the_qualifiers_own_file_or_a_class_blocks(self) -> None:
+        self.commit({"vendored/http.py": "import httplib\n", "acme/httpx.py": "\n", "acme/api.py": "\n",
+                     "acme/retry.py": "class RetryPolicy:\n    pass\n"}, "drop")
+        code, out = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("`httplib.IncompleteRead`  this change removes IncompleteRead, which no file named", out)
+        block = out.split("Check by hand")[0]
+        self.assertIn("`httpx.Timeout`", block)
+        self.assertIn("`RetryPolicy.max_tries`", block)
+        self.assertIn("`client.send_request()`", block)  # a variable, never imported: the repository's own
+        self.assertIn("Drift under another project's module name: check by hand: 1", self.audit("--all"))
+
+    def test_check_names_unread_formats_and_qualifies_its_all_clear(self) -> None:
+        self.commit({"docs/b.adoc": "x\n", "acme/other.py": "\n"}, "two")
+        _, out = self.check()
+        self.assertIn("Not read: 1 AsciiDoc doc (docs/b.adoc)", out)
+        self.assertIn("This change adds no drift to the docs read.", out)
 
 
 class CheckTest(TempRepo):

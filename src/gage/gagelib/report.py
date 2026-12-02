@@ -18,6 +18,9 @@ def _why(f: Finding) -> str:
     part = f"{f.missing} " if f.missing != f.mention.text else ""
     if f.kind == "removed-name" and c:
         return f"{part}left the code in {c.sha[:9]} ({c.date})"
+    if f.kind == "foreign-name" and c:
+        return (f"{part}left the code in {c.sha[:9]} ({c.date}), but no file holding it was named "
+                f"{f.mention.segments[0]}: check whether the doc means it")
     if f.kind == "generated-name" and c:
         return f"{part}left the code as a literal in {c.sha[:9]} ({c.date}), but the code still builds names from its parts"
     if f.kind == "ambiguous-path" and c:
@@ -50,6 +53,14 @@ def _history_note(left_out: list[str]) -> list[str]:
             "on purpose; --history reads them, and `gage scope` shows the rules."]
 
 
+def _unread_note(unread: list[str]) -> list[str]:
+    if not unread:
+        return []
+    shown = ", ".join(unread[:3]) + (", …" if len(unread) > 3 else "")
+    return ["", f"Not read: {len(unread)} AsciiDoc doc{'' if len(unread) == 1 else 's'} ({shown}); "
+                "Gage reads Markdown, MDX and reStructuredText, so they went unchecked."]
+
+
 def _section(title: str, rows: list[Finding]) -> list[str]:
     if not rows:
         return []
@@ -64,6 +75,7 @@ def text(r: AuditResult, unknown: bool = False) -> str:
     drift = [f for f in r.findings if f.certain]
     generated = [f for f in r.findings if f.kind == "generated-name" and not f.mention.noisy]
     bare = [f for f in r.findings if f.kind == "ambiguous-path" and not f.mention.noisy]
+    foreign = [f for f in r.findings if f.kind == "foreign-name" and not f.mention.noisy]
     noted = [f for f in r.findings if f.noted]
     never = [f for f in r.findings if f.kind in ("unknown-name", "unknown-path") and not f.mention.noisy]
     own = [f for f in r.findings if f.kind in ("unknown-own", "unknown-in-tree") and not f.mention.noisy]
@@ -73,6 +85,7 @@ def text(r: AuditResult, unknown: bool = False) -> str:
     out += _section("Drifted: the code had it, the docs still say it", drift)
     out += _section("Possibly built at runtime: check by hand", generated)
     out += _section("A bare name that matches only a path deleted deep in the tree: check by hand", bare)
+    out += _section("Drift under another project's module name: check by hand", foreign)
     out += _section("Drift a removal note cites, likely on purpose: check by hand", noted)
     out += _section("Never in this repository, though it names this repository's own package or directory: "
                     "check by hand", own)
@@ -86,10 +99,7 @@ def text(r: AuditResult, unknown: bool = False) -> str:
         out += ["", f"Not read (unreadable, or not UTF-8 text): {', '.join(r.unreadable)}"]
     if r.skipped:
         out += ["", f"Skipped (symlinks, never followed): {', '.join(r.skipped)}"]
-    if r.unread_formats:
-        out += ["", f"Not read: {len(r.unread_formats)} reStructuredText or AsciiDoc doc{'' if len(r.unread_formats) == 1 else 's'} "
-                    f"({', '.join(r.unread_formats[:3])}{', …' if len(r.unread_formats) > 3 else ''}); "
-                    "Gage reads Markdown and MDX only, so they went unchecked."]
+    out += _unread_note(r.unread_formats)
     if not r.docs:
         out += ["", "No docs read, so nothing was checked."]
     elif not drift:
@@ -123,6 +133,7 @@ CHECK_WHY = {
     "removed-maybe-built": "this change removes {missing} as a literal, but the code still builds names from its parts",
     "added-unknown": "added by this change, and {missing} was never in this repository",
     "removed-noted": "this change removes {missing}, and the doc line notes the removal",
+    "removed-foreign": "this change removes {missing}, which no file named for the doc's qualifier held: check whether the doc means it",
     "removed-edited": "this change removes {missing} and rewrites this line, which still cites it, perhaps as another system's name",
     "removed-unplaced": "this change deletes {missing} deep in the tree, and the doc gives no parent directory, so it may mean another",
     "ambiguous-path": "added by this change, but {why}",
@@ -144,16 +155,18 @@ def check_text(r: CheckResult) -> str:
         out += ["", f"Blocking: {len(block)}", *(_flag_line(fl) for fl in block)]
     if warn:
         out += ["", f"Check by hand: {len(warn)}", *(_flag_line(fl) for fl in warn)]
+    out += _unread_note(r.unread_formats)
     if not r.docs:
         out += ["", "No docs read, so nothing was checked."]
     elif not block:
-        out += ["", "This change adds no drift."]
+        out += ["", "This change adds no drift" + (" to the docs read." if r.unread_formats else ".")]
     return "\n".join(out)
 
 
 def check_json(r: CheckResult) -> str:
     return json.dumps({
         "base": r.base, "head": r.head, "docs": len(r.docs), "history_left_out": r.history_left_out,
+        "unread_formats": r.unread_formats,
         "flags": [{
             "doc": fl.finding.mention.doc, "line": fl.finding.mention.line, "text": fl.finding.mention.text,
             "reason": fl.reason, "blocking": fl.blocking, "kind": fl.finding.kind, "missing": fl.finding.missing,

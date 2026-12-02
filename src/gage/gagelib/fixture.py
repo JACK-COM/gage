@@ -24,6 +24,15 @@ DOCS = {
         "Defaults live in `config/app.yml` and `config/missing.yml`; sources in `src/`.\n"
         "Tasks were in `tasks.toml`; chart settings go in `values.yaml`.\n"
     ),
+    # reStructuredText: a role with `~`, an autodoc target, another project's API by an
+    # intersphinx prefix, and a code block naming the removed function, which is skipped.
+    "docs/api.rst": (
+        "API\n===\n\n"
+        ".. autofunction:: get_user\n\n"
+        "Tune :attr:`~RetryPolicy.max_retries`; connect with :class:`python:http.client.HTTPConnection`.\n\n"
+        ".. code-block:: python\n\n"
+        "    get_user(1)\n"
+    ),
     "docs/guide.md": (
         "# Guide\n\n"
         "Set `RetryPolicy.max_retries` before restarting.\n"
@@ -106,6 +115,8 @@ DELETED = ("src/legacy_upload.py", "reports/weekly.py", "third_party/zlib/deflat
 RENAMED = {"src/old_name.py": "src/new_name.py"}
 
 EXPECTED_DRIFT = {
+    ("docs/api.rst", "get_user"),
+    ("docs/api.rst", "RetryPolicy.max_retries"),
     ("README.md", "connectAccount"),
     ("docs/guide.md", "RetryPolicy.max_retries"),
     ("docs/guide.md", "src/legacy_upload.py"),

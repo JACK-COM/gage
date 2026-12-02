@@ -8,7 +8,8 @@ from pathlib import Path
 
 from . import mentions as mentions_mod
 from . import repo, resolve, scope
-from .model import Facts
+from .mentions import Mention
+from .model import Change, Facts
 
 # A name is live wherever the repository ships it, bundled libraries included, but only a
 # change to its own code makes it drift: a vendor bump that drops a name a doc cites does
@@ -80,8 +81,28 @@ def gather(root: Path, tracked: list[str], found: list[mentions_mod.Mention],
     seen = repo.present(root, forms, exclude=CODE_ONLY, whole_word=False, rev=rev)
     suffixes = repo.present(root, {rest for _, rest in parts}, exclude=CODE_ONLY, rev=rev)
     dead = [resolve.bare_path(m) for m in resolve.dead_paths(found, tracked, in_code)]
+    packages = resolve.packages(tracked)
     return Facts(tracked, present, in_code, removed, history, {forms[f] for f in seen}, suffixes,
-                 resolve.packages(tracked), repo.ignored(root, dead))
+                 packages, repo.ignored(root, dead), foreign(root, subject, removed, packages))
+
+
+def foreign(root: Path, mentions: list[Mention], removed: dict[str, Change], packages: set[str]) -> set[str]:
+    """Dotted names under a module-like qualifier whose drifted segment the code held only in
+    files no path of which names the qualifier, where the code imports the qualifier as a
+    module: `httplib.IncompleteRead` after a vendored urllib3's IncompleteRead left. Which
+    one the doc means is not decidable, so a person checks. A qualifier the code never
+    imports (`client.send()`, a config section `query_frontend.search.x`) is the repository's
+    own, so its drift stays certain."""
+    out: set[str] = set()
+    for m in mentions:
+        seg = next((s for s in m.segments if s in removed), None)
+        qualifier = resolve.module_qualifier(m, seg, packages) if seg else None
+        if qualifier and seg and m.text not in out:
+            rev = f"{removed[seg].sha}~1"
+            held = repo.holders(root, seg, rev, OWN_CODE)
+            if held and not resolve.held_under(qualifier, held) and repo.imports(root, qualifier, rev, tuple(CODE_ONLY)):
+                out.add(m.text)
+    return out
 
 
 def run(root: Path, sel: scope.Scope, noisy: bool = False,

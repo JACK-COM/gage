@@ -11,7 +11,7 @@ a removal the doc line itself notes ("`X` is removed"), and a deletion a bare na
 `values.yaml` may or may not mean."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import audit, repo, resolve, scope
@@ -21,7 +21,7 @@ from . import mentions as mentions_mod
 @dataclass(frozen=True)
 class Flag:
     finding: resolve.Finding
-    reason: str      # "removed-here", "cites-drift", "removed-maybe-built", "removed-noted",
+    reason: str      # "removed-here", "cites-drift", "removed-maybe-built", "removed-noted", "removed-foreign",
                      # "removed-edited", "removed-unplaced",
                      # "ambiguous-path" or "added-unknown"
 
@@ -38,11 +38,13 @@ class CheckResult:
     docs: list[str]
     flags: list[Flag]
     history_left_out: list[str]
+    # Docs in formats Gage does not read: a code change can drift any of them.
+    unread_formats: list[str] = field(default_factory=list)
 
 
 def _introduced(findings: list[resolve.Finding], present_head: set[str], root: Path,
-                base: str) -> tuple[set[resolve.Finding], set[resolve.Finding], set[str]]:
-    """(taken, unplaced): findings for which the code at `base` still had a name segment,
+                base: str) -> tuple[dict[resolve.Finding, str], set[resolve.Finding], set[str]]:
+    """(taken, unplaced, base files): findings, each with the segment or path that left, for which the code at `base` still had a name segment,
     or the path, that is missing at the head of the change, so this change took it away;
     and of those paths, the bare names that matched only a path deep in the tree; and the
     files tracked at `base`."""
@@ -55,7 +57,9 @@ def _introduced(findings: list[resolve.Finding], present_head: set[str], root: P
     in_code = repo.present(root, resolve.path_texts(paths), exclude=audit.CODE_ONLY, whole_word=False, rev=base)
     base_files = repo.tracked(root, base)
     dead_at_base = set(resolve.dead_paths(paths, base_files, in_code))
-    taken = {f for f in findings
+    # A name finding reports the segment this change took away, which need not be its first
+    # missing one: `httplib.IncompleteRead` where only IncompleteRead was ever here.
+    taken = {f: next((s for s in gone.get(f, []) if s in present), f.missing) for f in findings
              if (f.mention.kind == "name" and any(s in present for s in gone[f]))
              or (f.mention.kind == "path" and f.mention not in dead_at_base)}
     # A path history already places stays certain drift, whatever else shares its name.
@@ -120,8 +124,13 @@ def run(root: Path, base: str, head: str, sel: scope.Scope) -> CheckResult:
     on_added_lines = [m for m in found if m.line in added.get(m.doc, set())]
     facts = audit.gather(root, tracked, found, rev=head, history_for=on_added_lines)
     findings = resolve.resolve(found, facts)
-    introduced, unplaced, base_files = _introduced(findings, facts.present, root, base)
+    left, unplaced, base_files = _introduced(findings, facts.present, root, base)
+    findings = [replace(f, missing=left[f]) if f in left else f for f in findings]
+    introduced = {replace(f, missing=seg) for f, seg in left.items()}
     built = _maybe_built(introduced, root, head)
+    foreign = {f for f in introduced if f.mention.kind == "name" and (q := resolve.module_qualifier(
+        f.mention, f.missing, facts.packages)) and not resolve.held_under(
+        q, repo.holders(root, f.missing, base, audit.OWN_CODE)) and repo.imports(root, q, base, tuple(audit.CODE_ONLY))}
     touched = [f for f in introduced if f.mention.kind == "name" and f.mention.line in added.get(f.mention.doc, set())]
     kept = _kept_on_rewrite(root, base, base_files, touched, texts)
     flags = []
@@ -131,6 +140,8 @@ def run(root: Path, base: str, head: str, sel: scope.Scope) -> CheckResult:
             flags.append(Flag(f, "removed-maybe-built"))
         elif f in introduced and f.mention.noted:
             flags.append(Flag(f, "removed-noted"))
+        elif f in foreign:
+            flags.append(Flag(f, "removed-foreign"))
         elif f in kept:
             flags.append(Flag(f, "removed-edited"))
         elif f in unplaced:
@@ -143,4 +154,4 @@ def run(root: Path, base: str, head: str, sel: scope.Scope) -> CheckResult:
             flags.append(Flag(f, "cites-drift"))
         elif on_added and f.kind in ("unknown-name", "unknown-own", "unknown-in-tree", "unknown-path"):
             flags.append(Flag(f, "added-unknown"))
-    return CheckResult(root, base, head, docs, flags, left_out)
+    return CheckResult(root, base, head, docs, flags, left_out, scope.unread(tracked, sel))

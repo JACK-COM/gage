@@ -1,0 +1,179 @@
+"""What a reStructuredText document says about the code. Pure: text in, mentions out.
+
+Marked, as a backtick span is in Markdown: an autodoc or Python-domain directive's target
+(`.. autoclass:: pkg.Name`), a code role's target (:class:`~pkg.Name`), and a ``literal``
+that is code-shaped. Single-backtick interpreted text renders as italics unless a project
+sets a code `default_role`, so it is judged only under --noisy. A role target carrying an
+intersphinx prefix (`python:ssl.SSLContext`) names another project's API and is never read.
+
+Skipped, as a Markdown fence is: code-bearing directive bodies, directive options, the
+literal block after a paragraph ending `::`, doctest blocks, comments and link targets.
+The body of `.. deprecated::`, `.. versionchanged::` and `.. versionremoved::` is a
+removal note, as is a section whose title holds a removal word."""
+from __future__ import annotations
+
+import re
+
+from .mentions import CLAUSE, REMOVAL, SUCCESSOR, Mention, classify
+
+DIRECTIVE = re.compile(r"^(\s*)\.\.\s+(?:([\w-]+):)?([\w-]+)::(.*)$")
+OBJECTS = frozenset(["class", "function", "method", "attribute", "exception", "data", "decorator", "property",
+                     "module", "classmethod", "staticmethod", "autoclass", "autofunction", "automethod",
+                     "autoattribute", "autoexception", "autodata", "autodecorator", "autoproperty", "automodule"])
+CONTEXT = frozenset(["module", "currentmodule"])
+CODE_BODIES = frozenset(["code-block", "code", "sourcecode", "literalinclude", "doctest", "testcode", "testoutput",
+                         "testsetup", "testcleanup", "ipython", "math", "raw", "graphviz", "highlight",
+                         "productionlist", "grammar-snippet", "parsed-literal", "csv-table", "image", "figure", "include"])
+NOTE_BODIES = frozenset(["deprecated", "versionremoved"])  # `versionchanged` notes only its removal clauses
+CODE_ROLES = frozenset(["class", "meth", "func", "attr", "exc", "data", "obj", "const", "mod", "any", "file",
+                        "function", "method", "attribute", "exception", "module"])
+ROLE = re.compile(r"(?<![\w`]):(?:([\w-]+):)?([a-z][\w-]*):`([^`]+)`")
+# Domains whose objects are Python code; a C, C++ or JavaScript domain names another language's API.
+PY_DOMAINS = (None, "py")
+LITERAL = re.compile(r"(?<![\w`])``(?!\s)(.+?)(?<!\s)``(?![\w`])")
+INTERPRETED = re.compile(r"(?<![\w`:])`([^`<]+)`(?![`_])")
+LINKS = re.compile(r"`[^`]*<[^>`]+>`__?|`[^`]+`__?|https?://\S+|\|[\w -]+\|")
+OPTION = re.compile(r"^\s+:[\w-]+:")
+ADORNMENT = re.compile(r"^([=\-`:'\"~^_*+#<>.])\1{2,}\s*$")
+INTERSPHINX = re.compile(r"^[A-Za-z][\w-]*:(?!:)")
+COMMENT = re.compile(r"^(\s*)\.\.(?:\s|$)")
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip())
+
+
+def _blank(m: re.Match[str]) -> str:
+    return " " * len(m.group(0))
+
+
+def _target(raw: str) -> str | None:
+    """A role target as code: the part inside a `title <target>` form's last brackets,
+    without `!`, `~` or `()`; None for another project's (an intersphinx prefix)."""
+    t = raw.strip()
+    if t.endswith(">") and "<" in t:
+        t = t[t.rindex("<") + 1:-1]
+    t = t.lstrip("!~")
+    if INTERSPHINX.match(t):
+        return None
+    return t.removesuffix("()")
+
+
+def _noted(prose: str) -> list[tuple[int, int]]:
+    """Ranges of a blanked line in a removal clause, up to a successor phrase."""
+    out = []
+    for clause in CLAUSE.finditer(prose):
+        removal = REMOVAL.search(prose, clause.start(), clause.end())
+        if removal:
+            successor = SUCCESSOR.search(prose, removal.start(), clause.end())
+            out.append((clause.start(), successor.end() if successor else clause.end()))
+    return out
+
+
+def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
+    out: list[Mention] = []
+    # Only `\n` ends a line, as in the Markdown reader, so line numbers match git's.
+    lines = [ln.removesuffix("\r").expandtabs(8) for ln in text.split("\n")]
+    skip_at: int | None = None       # inside a skipped block indented deeper than this
+    skip_doctest = False
+    literal_after: int | None = None  # a paragraph ended `::` at this indent
+    options = False                   # directly after a directive line
+    note_at: int | None = None        # inside a deprecation body indented deeper than this
+    module = ""
+    levels: list[str] = []            # adornment characters, in order of first use
+    section: int | None = None        # a removal section's level
+    for n, line in enumerate(lines, 1):
+        stripped = line.strip()
+        ind = _indent(line)
+        if skip_doctest:
+            if stripped:
+                continue
+            skip_doctest = False
+        if skip_at is not None:
+            if not stripped or ind > skip_at:
+                continue
+            skip_at = None
+        if options and stripped and OPTION.match(line):
+            continue
+        options = False
+        if note_at is not None and stripped and ind <= note_at:
+            note_at = None
+        if literal_after is not None and stripped:
+            if ind > literal_after:
+                skip_at = literal_after
+                literal_after = None
+                continue
+            literal_after = None
+        if not stripped:
+            continue
+        if ADORNMENT.match(line) and n > 1 and lines[n - 2].strip() and not ADORNMENT.match(lines[n - 2]):
+            ch = stripped[0]
+            if ch not in levels:
+                levels.append(ch)
+            level = levels.index(ch)
+            if section is not None and level <= section:
+                section = None
+            if section is None and REMOVAL.search(lines[n - 2]):
+                section = level
+            continue
+        if ADORNMENT.match(line):
+            continue
+        if stripped.startswith(">>>"):
+            skip_doctest = True
+            continue
+        directive = DIRECTIVE.match(line)
+        if directive:
+            domain, name, arg = directive.group(2), directive.group(3), directive.group(4).strip()
+            options = True
+            if name in CODE_BODIES:
+                skip_at = ind
+                continue
+            if name in NOTE_BODIES:
+                note_at = ind
+            if domain not in PY_DOMAINS:
+                continue  # another language's object, and its signature
+            if name in CONTEXT:
+                module = "" if not arg or arg.split()[0] == "None" else arg.split()[0]
+                continue
+            if name in OBJECTS and arg:
+                target = re.split(r"[\s(]", arg, maxsplit=1)[0]
+                if name.startswith("auto") and module and "." not in target and name != "automodule":
+                    target = f"{module}.{target}"
+                kind = classify(target)
+                if kind:
+                    out.append(Mention(doc, n, target, kind, noted=section is not None or note_at is not None))
+                continue
+            line = " " * (len(line) - len(directive.group(4))) + directive.group(4)
+        elif COMMENT.match(line):
+            if not stripped.startswith((".. _", ".. |")):
+                skip_at = ind  # a comment and its indented body
+            continue
+        elif stripped.startswith("__ "):
+            continue
+        in_note = section is not None or note_at is not None
+        work = LINKS.sub(_blank, line)
+        found: list[tuple[int, str, bool]] = []  # (offset, text, noisy)
+        for m in ROLE.finditer(work):
+            if m.group(1) in PY_DOMAINS and m.group(2) in CODE_ROLES:
+                target = _target(m.group(3))
+                if target and classify(target):
+                    found.append((m.start(), target, False))
+        work = ROLE.sub(_blank, work)
+        for m in LITERAL.finditer(work):
+            if classify(m.group(1)):
+                found.append((m.start(), m.group(1), False))
+        work = LITERAL.sub(_blank, work)
+        if noisy:
+            for m in INTERPRETED.finditer(work):
+                if classify(m.group(1)):
+                    found.append((m.start(), m.group(1), True))
+        prose = INTERPRETED.sub(_blank, work)
+        ranges = _noted(prose)
+        for at, span, loud in found:
+            kind = classify(span)
+            if kind:
+                out.append(Mention(doc, n, span, kind, noisy=loud,
+                                   noted=in_note or any(a <= at < b for a, b in ranges)))
+        if not directive and stripped.endswith("::"):
+            literal_after = ind  # a paragraph ending `::`; a directive line ends so too
+    return out
