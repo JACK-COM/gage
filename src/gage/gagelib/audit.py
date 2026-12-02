@@ -4,7 +4,7 @@ and reuse the rest."""
 from __future__ import annotations
 
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import mentions as mentions_mod
@@ -79,20 +79,29 @@ def stems(tracked: list[str]) -> set[str]:
 
 
 def gather(root: Path, tracked: list[str], found: list[mentions_mod.Mention],
-           rev: str | None = repo.WORKTREE, history_for: list[mentions_mod.Mention] | None = None) -> Facts:
+           rev: str | None = repo.WORKTREE, history_for: list[mentions_mod.Mention] | None = None,
+           also: tuple[Nested, ...] = ()) -> Facts:
     """Everything `resolve` needs about these mentions, from the code at `rev` and its
     history. History is read only for what the code lacks, and only for `history_for`
-    when given (a check needs it for added lines alone), so its cost follows the drift."""
+    when given (a check needs it for added lines alone), so its cost follows the drift.
+    A name the working tree of a repository in `also` holds is present: a workspace's docs
+    describe its nested projects, whose code the workspace's history never held."""
     want = resolve.words(found)
     present = repo.present(root, want, exclude=CODE_ONLY, rev=rev)
+    for n in also:
+        present |= repo.present(n.root, want - present, exclude=n.code_only)
     # A module can live only as a file or directory name (`turtledemo/sorting_animate.py`).
     # Only an uncalled name: `test()` is a function, whatever `test/` holds, and a word any
     # called mention holds gets no credit, since `present` is shared by every mention.
     called = resolve.words([m for m in found if m.text.endswith(")")])
     present |= (resolve.words([m for m in found if not m.text.endswith(")")]) - called) & stems(tracked)
     in_code = repo.present(root, resolve.path_texts(found), exclude=CODE_ONLY, whole_word=False, rev=rev)
+    for n in also:
+        in_code |= repo.present(n.root, resolve.path_texts(found) - in_code, exclude=n.code_only, whole_word=False)
     subject = found if history_for is None else history_for
     removed = repo.removals(root, resolve.words(subject) - present, exclude=OWN_CODE, rev=rev)
+    for n in also:  # the commit is the nested repository's own
+        removed |= repo.removals(n.root, resolve.words(subject) - present - set(removed), exclude=n.own_code)
     history = repo.path_changes(root, rev) if resolve.dead_paths(subject, tracked, in_code) else []
     # Names the code lacks, removed or never seen, may still be built at runtime from parts.
     never = resolve.words(subject) - present - set(removed)
@@ -125,7 +134,25 @@ def built(root: Path, names: set[str], rev: str | None, never: frozenset[str] = 
     return out | {name for name, js in rest.items() if any(set.intersection(*(files[p] for p in j)) for j in js)}
 
 
-def configure(root: Path, tracked: list[str], rev: str | None) -> None:
+@dataclass(frozen=True)
+class Nested:
+    """A repository nested in the audited one, with the globs its own Sphinx setup gives."""
+    root: Path
+    code_only: tuple[str, ...]
+    own_code: tuple[str, ...]
+
+
+def nested(root: Path, dirs: tuple[str, ...]) -> tuple[Nested, ...]:
+    """Each of `dirs` under `root` with its own presence and history globs. Leaves the
+    scope configured for the last of them; the caller configures `root` again."""
+    out = []
+    for d in dirs:
+        configure(root / d, repo.tracked(root / d), None, quiet=True)
+        out.append(Nested(root / d, tuple(CODE_ONLY), tuple(OWN_CODE)))
+    return tuple(out)
+
+
+def configure(root: Path, tracked: list[str], rev: str | None, quiet: bool = False) -> None:
     """Read each Sphinx conf.py (from the work tree, or at `rev`, INDEX included) and set the run's doc
     suffixes from it, naming on stderr any whose `source_suffix` is computed."""
     confs = sphinx.configs(tracked)
@@ -135,7 +162,7 @@ def configure(root: Path, tracked: list[str], rev: str | None) -> None:
         texts = repo.read_many(root, confs, rev) if confs else {}
     rules = sphinx.rules(texts, scope.DOC_SUFFIXES)
     scope.configure(rules.rst, rules.other, tuple(rules.confs), rules.excludes)
-    for note in rules.notes:
+    for note in [] if quiet else rules.notes:
         print(f"gage: {note}", file=sys.stderr)
 
 
@@ -166,8 +193,33 @@ def foreign(root: Path, mentions: list[Mention], removed: dict[str, Change], pac
 
 
 def run(root: Path, sel: scope.Scope, noisy: bool = False,
-        planned: tuple[list[str], list[str], list[str]] | None = None) -> AuditResult:
+        planned: tuple[list[str], list[str], list[str]] | None = None,
+        also: tuple[str, ...] = ()) -> AuditResult:
+    """The audit of `root`'s docs. Names and paths in the nested repositories `also`
+    (directories relative to `root`) count as present."""
     tracked, docs, left_out = planned or plan(root, sel)
+    subs = nested(root, also)
+    if subs:
+        configure(root, tracked, None, quiet=True)
     found, unreadable, skipped = read_docs(root, docs, noisy)
-    findings = resolve.resolve(found, gather(root, tracked, found))
+    # A doc path into a nested repository (`api/app/main.py`) resolves against its files.
+    reach = tracked + [d + t for d in also for t in repo.tracked(root / d)]
+    findings = resolve.resolve(found, gather(root, reach, found, also=subs))
     return AuditResult(root, docs, found, findings, unreadable, skipped, left_out, scope.unread(tracked, sel))
+
+
+def nest(outer: AuditResult, inner: AuditResult, prefix: str) -> AuditResult:
+    """`outer` with the audit of the nested repository at `prefix` added, every path in
+    `inner` made relative to `outer`'s root."""
+    def moved(m: Mention) -> Mention:
+        return replace(m, doc=prefix + m.doc)
+    return replace(
+        outer,
+        docs=outer.docs + [prefix + d for d in inner.docs],
+        mentions=outer.mentions + [moved(m) for m in inner.mentions],
+        findings=outer.findings + [replace(f, mention=moved(f.mention)) for f in inner.findings],
+        unreadable=outer.unreadable + [prefix + d for d in inner.unreadable],
+        skipped=outer.skipped + [prefix + d for d in inner.skipped],
+        history_left_out=outer.history_left_out + [prefix + d for d in inner.history_left_out],
+        unread_formats=outer.unread_formats + [prefix + d for d in inner.unread_formats],
+    )

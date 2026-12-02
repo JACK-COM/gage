@@ -43,8 +43,13 @@ def _selector(a: argparse.Namespace, root: Path) -> scope.Scope:
 def cmd_audit(a: argparse.Namespace) -> int:
     root = find_root(Path(a.root or ".").resolve())
     sel = _selector(a, root)
+    nested = repo.ignored_repositories(root)
+    inner = scope.Scope((), sel.only, sel.exclude, history=sel.history)
+    also = tuple(nested) if a.nested else ()
+    # Nested docs are read only when no paths are named; named paths say which docs to read.
+    inner_docs = {d: audit.plan(root / d, inner)[1] for d in also} if not sel.paths else {}
     planned = audit.plan(root, sel)
-    _, docs, _ = planned
+    docs = planned[1] + [d + doc for d, ds in inner_docs.items() for doc in ds]
     if a.plan:
         print(f"gage audit would read {len(docs)} docs under {root}")
         return 0
@@ -59,13 +64,14 @@ def cmd_audit(a: argparse.Namespace) -> int:
         ):
             print("Stopped before reading anything.", file=sys.stderr)
             return 3
-    nested = repo.ignored_repositories(root)
-    if nested:
+    if nested and not a.nested:
         shown = ", ".join(nested[:3]) + (f" and {len(nested) - 3} more" if len(nested) > 3 else "")
         print(f"gage: .gitignore leaves out {len(nested)} nested repositor{'y' if len(nested) == 1 else 'ies'} "
-              f"({shown}); names only they hold read as drift or never seen. Audit each from inside it.",
+              f"({shown}); names only they hold read as drift or never seen. --nested reads them too.",
               file=sys.stderr)
-    result = audit.run(root, sel, noisy=a.noisy, planned=planned)
+    result = audit.run(root, sel, noisy=a.noisy, planned=planned, also=also)
+    for d in inner_docs:
+        result = audit.nest(result, audit.run(root / d, inner, noisy=a.noisy), d)
     print(report.as_json(result) if a.json else report.text(result, unknown=a.unknown))
     if result.findings and not a.json:
         print(f"\n{review.FOOTER}")
@@ -263,6 +269,13 @@ def parser() -> argparse.ArgumentParser:
         "--all",
         action="store_true",
         help="confirm a whole-repository audit without asking",
+    )
+    a.add_argument(
+        "--nested",
+        action="store_true",
+        help="also audit repositories nested in this one that .gitignore leaves out, and read "
+        "their tracked code and history for this repository's docs; --only and --exclude apply "
+        "inside each",
     )
     a.add_argument(
         "--fail-on-drift", action="store_true", help="exit 1 when any drift is found"

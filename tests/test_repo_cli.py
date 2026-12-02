@@ -650,6 +650,33 @@ class RuntimeBuiltTest(TempRepo):
             cli.main(["audit", "--all", "--root", str(self.root)])
         self.assertIn("leaves out 2 nested repositories (api/, ws/proj/)", err.getvalue())
 
+    def test_nested_reads_nested_code_and_docs(self) -> None:
+        self.commit({".gitignore": "/api/\n", "app.py": "def held():\n    pass\n", "docs/a.md": "ok\n"}, "one")
+        self.commit({"app.py": "x = 1\n", "docs/a.md": "Call `held()` in `api/svc.py`.\n"}, "two")
+        api = self.root / "api"
+        subprocess.run(["git", "init", "-q", str(api)], check=True)
+        (api / "svc.py").write_text("def held():\n    pass\n\ndef gone():\n    pass\n")
+        (api / "README.md").write_text("ok\n")
+        for args in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+                                     "commit", "-qm", "one"]):
+            subprocess.run(["git", "-C", str(api), *args], check=True)
+        (api / "svc.py").write_text("def held():\n    pass\n")
+        (api / "README.md").write_text("Call `gone()`.\n")
+        for args in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+                                     "commit", "-qm", "two"]):
+            subprocess.run(["git", "-C", str(api), *args], check=True)
+
+        def drifted(*extra: str) -> set[tuple[str, str]]:
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                cli.main(["audit", "--all", "--json", "--root", str(self.root), *extra])
+            return {(f["doc"], f["text"]) for f in json.loads(out.getvalue())["findings"] if f["certain"]}
+        self.assertIn(("docs/a.md", "held()"), drifted())
+        self.assertEqual(drifted("--nested"), {("api/README.md", "gone()")})
+        # A root doc naming what the nested repository removed is drift, dated by its history.
+        self.commit({"docs/b.md": "See `gone()`.\n"}, "three")
+        self.assertIn(("docs/b.md", "gone()"), drifted("--nested"))
+
     def test_help_review_prints_and_text_output_points_to_it(self) -> None:
         out = io.StringIO()
         with redirect_stdout(out):

@@ -218,8 +218,11 @@ _NOT_PROJECTS = frozenset({"node_modules", ".venv", "venv", "__pycache__", "buil
 
 def _repositories_in(path: Path, rel: str, depth: int) -> list[str]:
     """`rel` if it is a git repository, else those below it within `depth` directories."""
-    if (path / ".git").exists():
+    # A `.git` file is a linked worktree or a submodule's checkout of a repository found elsewhere.
+    if (path / ".git").is_dir():
         return [rel]
+    if (path / ".git").exists():
+        return []
     if depth == 0 or path.name in _NOT_PROJECTS:
         return []
     try:
