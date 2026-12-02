@@ -41,9 +41,15 @@ PRODUCT = re.compile(r"^[A-Z][A-Za-z0-9]*\.(?:js|ts)$")
 # checks; it never hides one, and a live name yields no finding either way, so a loose
 # match costs a warning where a block was due, never silence. "Deprecated" is not a removal
 # word: a deprecated name still exists, so a doc calling a removed one deprecated drifted.
-REMOVAL = re.compile(r"\b(?:removed|removes|deleted|deletes|dropped|drops|retired|renamed|renames|replaced|replaces"
+# "Remove" is one, though instructions use it too ("Remove `x.yml` before running"): such a
+# line's drift is shown for a person to check rather than blocking, the cost the rule accepts.
+REMOVAL = re.compile(r"\b(?:remove|removed|removes|removing|removal|deleted|deletes|dropped|drops|retired|renamed|renames|replaced|replaces"
                      r"|superseded|no longer (?:exists?|supported|available))\b", re.I)
 SUCCESSOR = re.compile(r"\bin favou?r of\b|\breplaced (?:by|with)\b|\bto\b|\buse\b|->|\u2192", re.I)
+# A heading holding a removal word ("## Removed deprecated features") makes its whole
+# section a removal note, down to the next heading at its level or above. ATX headings
+# only; front matter is not skipped, so a `# removed` comment there opens a section.
+HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]")
 # Clauses end at ; ! ? | and at a full stop that is not inside a version number (2.0).
 CLAUSE = re.compile(r"(?:[^;.!?|]|(?<=\d)\.(?=\d))+")
 LINKS = re.compile(r"\]\([^()]*\)|https?://\S+")  # `[^()]` keeps a run of unclosed `](` linear
@@ -99,16 +105,21 @@ def classify(span: str) -> str | None:
     return None
 
 
-def _noted(line: str) -> list[tuple[int, int]]:
-    """Character ranges of `line` whose names sit in a removal note; see REMOVAL. Code spans
-    and link targets are blanked first, so `remove_user` or a URL never reads as a removal
-    word, and blanking keeps every offset."""
-    prose = LINKS.sub(lambda m: " " * len(m.group(0)), SPAN.sub(lambda m: " " * len(m.group(0)), line))
+def _prose(line: str) -> str:
+    """`line` with code spans and link targets blanked, so `remove_user` or a URL never
+    reads as a removal word; blanking keeps every offset."""
+    return LINKS.sub(lambda m: " " * len(m.group(0)), SPAN.sub(lambda m: " " * len(m.group(0)), line))
+
+
+def _noted(line: str, in_note: bool = False) -> list[tuple[int, int]]:
+    """Character ranges of `line` whose names sit in a removal note; see REMOVAL. Inside a
+    removal section (`in_note`) every clause is one, still up to its successor phrase."""
+    prose = _prose(line)
     out = []
     for clause in CLAUSE.finditer(prose):
         removal = REMOVAL.search(prose, clause.start(), clause.end())
-        if removal:
-            successor = SUCCESSOR.search(prose, removal.start(), clause.end())
+        if removal or in_note:
+            successor = SUCCESSOR.search(prose, removal.start() if removal else clause.start(), clause.end())
             out.append((clause.start(), successor.end() if successor else clause.end()))
     return out
 
@@ -121,6 +132,7 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
     a fence."""
     out: list[Mention] = []
     fence: tuple[str, int] | None = None
+    section: int | None = None  # the level of the removal heading whose section this is
     for n, line in enumerate(text.split("\n"), 1):
         m = FENCE.match(line)
         if m:
@@ -134,7 +146,15 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
                 continue
         if fence:
             continue
-        noted = _noted(line) if REMOVAL.search(line) else []
+        heading = HEADING.match(line)
+        if heading:
+            level = len(heading.group(1))
+            if section is not None and level <= section:
+                section = None
+            if section is None and REMOVAL.search(_prose(line)):
+                section = level
+        in_note = section is not None and not heading
+        noted = _noted(line, in_note) if in_note or REMOVAL.search(line) else []
         for span in SPAN.finditer(line):
             kind = classify(span.group(2))
             if kind:

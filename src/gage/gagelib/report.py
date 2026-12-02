@@ -39,8 +39,8 @@ def _line(f: Finding) -> str:
 def _history_note(left_out: list[str]) -> list[str]:
     if not left_out:
         return []
-    return [f"Left out {len(left_out)} history docs (changelogs, release notes), which cite removed code "
-            "on purpose; --history reads them."]
+    return [f"Left out {len(left_out)} history docs (changelogs, release notes, blogs), which cite removed code "
+            "on purpose; --history reads them, and `gage scope` shows the rules."]
 
 
 def _section(title: str, rows: list[Finding]) -> list[str]:

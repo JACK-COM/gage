@@ -78,7 +78,7 @@ def _maybe_built(findings: set[resolve.Finding], root: Path, head: str) -> set[r
 
 def run(root: Path, base: str, head: str, sel: scope.Scope) -> CheckResult:
     tracked = repo.tracked(root, head)
-    docs = scope.docs(tracked, sel)
+    docs, left_out = audit.select(root, tracked, sel, rev=head)
     texts = repo.read_many(root, docs, head)
     found: list[mentions_mod.Mention] = []
     for doc in docs:
@@ -107,4 +107,4 @@ def run(root: Path, base: str, head: str, sel: scope.Scope) -> CheckResult:
             flags.append(Flag(f, "cites-drift"))
         elif on_added and f.kind.startswith("unknown"):
             flags.append(Flag(f, "added-unknown"))
-    return CheckResult(root, base, head, docs, flags, scope.history_left_out(tracked, sel))
+    return CheckResult(root, base, head, docs, flags, left_out)

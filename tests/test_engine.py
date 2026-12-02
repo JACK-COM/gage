@@ -89,6 +89,8 @@ class RemovalNoteTest(unittest.TestCase):
         # yields no finding and marked drift is still reported.
         "`X_a` is not removed.": {"X_a"},
         "`cleanup()` deleted the temp files.": {"cleanup()"},
+        # An instruction marks too: its drift is checked by hand instead of blocking.
+        "Remove `old_cfg.yml` before running.": {"old_cfg.yml"},
         # Controls: no removal word in the clause, so nothing is marked.
         "`X_a` (deprecated)": set(),
         "Call `remove_user()` then `X_a`.": set(),
@@ -106,6 +108,42 @@ class RemovalNoteTest(unittest.TestCase):
             found = mentions.extract("a.md", line)
             self.assertEqual(len(found), line.count("`") // 2, line)
             self.assertEqual({m.text for m in found if m.noted}, want, line)
+
+
+class RemovalSectionTest(unittest.TestCase):
+    def test_section_under_a_removal_heading_is_noted_to_the_next_peer_heading(self) -> None:
+        text = ("# Guide\n\n`a_one` here.\n\n## Removed deprecated features\n\n- `b_two`\n"
+                "- `c_three` is replaced by `d_four`\n\n### Detail\n\n`e_five`\n\n## Next\n\n`f_six`\n"
+                "- [refactor: remove `g_seven`](https://x.io/1)\n")
+        noted = {m.text for m in mentions.extract("a.md", text) if m.noted}
+        self.assertEqual(noted, {"b_two", "c_three", "e_five", "g_seven"})
+
+    def test_fenced_heading_starts_no_section(self) -> None:
+        text = "```\n# Removed\n```\n`a_one`\n"
+        self.assertEqual([m.noted for m in mentions.extract("a.md", text)], [False])
+
+
+class PlaceTest(unittest.TestCase):
+    def test_attributes_override_the_built_in_rules(self) -> None:
+        cases = {
+            ("docs/a.md", None): "doc",
+            ("blog/a.md", None): "history",
+            ("blog/a.md", ("unset", "unspecified")): "doc",
+            ("notes/a.md", ("set", "unspecified")): "history",
+            ("vendor/x/README.md", None): "third-party",
+            ("vendor/x/README.md", ("unspecified", "unset")): "doc",
+            ("docs/a.md", ("unspecified", "set")): "ignored",
+            ("src/a.py", None): "not-doc",
+        }
+        for (path, a), kind in cases.items():
+            attrs = dict(zip(scope.ATTRIBUTES, a)) if a else None
+            with self.subTest(path=path, attrs=a):
+                self.assertEqual(scope.place(path, attrs).kind, kind)
+
+    def test_a_named_ignored_directory_is_read(self) -> None:
+        attrs = {p: {"gage-history": "unspecified", "gage-ignore": "set"} for p in ("ex/a.md", "ex", "ex/x.md")}
+        self.assertEqual(scope.docs(["ex/a.md"], scope.Scope(), attrs), [])
+        self.assertEqual(scope.docs(["ex/a.md"], scope.Scope(paths=("ex",)), attrs), ["ex/a.md"])
 
 
 class ScopeTest(unittest.TestCase):

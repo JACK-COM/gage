@@ -25,14 +25,21 @@ class UsageError(RuntimeError):
     """A command line Gage cannot act on; the message is fit to print."""
 
 
-def _selector(a: argparse.Namespace, root: Path) -> scope.Scope:
+def _repo_paths(a: argparse.Namespace, root: Path) -> list[str]:
+    """The given paths, repository-relative. A relative path is read from `--root` when one
+    is given, as `git -C` reads it, and from the current directory otherwise."""
+    start = Path(a.root).resolve() if a.root else Path.cwd()
     paths = []
     for p in a.paths:
-        full = (Path.cwd() / p).resolve()
+        full = (start / p).resolve()
         if not full.is_relative_to(root):
             raise UsageError(f"{p} is outside the repository at {root}")
         paths.append(full.relative_to(root).as_posix())
-    return scope.Scope(tuple(paths), tuple(a.only), tuple(a.exclude), history=a.history)
+    return paths
+
+
+def _selector(a: argparse.Namespace, root: Path) -> scope.Scope:
+    return scope.Scope(tuple(_repo_paths(a, root)), tuple(a.only), tuple(a.exclude), history=a.history)
 
 
 def _confirm(prompt: str) -> bool:
@@ -48,7 +55,7 @@ def cmd_audit(a: argparse.Namespace) -> int:
     root = find_root(Path(a.root or ".").resolve())
     sel = _selector(a, root)
     planned = audit.plan(root, sel)
-    docs = planned[1]
+    _, docs, _ = planned
     if a.plan:
         print(f"gage audit would read {len(docs)} docs under {root}")
         return 0
@@ -96,6 +103,70 @@ def cmd_check(a: argparse.Namespace) -> int:
     return 1 if any(fl.blocking for fl in result.flags) else 0
 
 
+LABELS = {"doc": "read", "history": "history", "ignored": "ignored", "third-party": "third-party",
+          "not-doc": "not a doc"}
+
+
+def _deciding_dir(doc: str, kind: str) -> str:
+    """The topmost directory whose own verdict is `kind`, so a summary groups `blog/2024/`
+    and `blog/2025/` under `blog/`; the doc itself when no directory decides."""
+    parts = doc.split("/")
+    for i in range(1, len(parts)):
+        d = "/".join(parts[:i])
+        if scope.place(scope.probe(d)).kind == kind:
+            return d + "/"
+    return doc
+
+
+def cmd_scope(a: argparse.Namespace) -> int:
+    """With no paths: the built-in rules, and what they and the attributes leave out here.
+    With paths: each doc under them, whether `gage audit PATH` reads it, and the rule that
+    decided."""
+    root = find_root(Path(a.root or ".").resolve())
+    tracked = repo.tracked(root)
+    paths = _repo_paths(a, root)
+    if paths:
+        sel = scope.Scope(tuple(paths), history=a.history)
+        docs = [t for t in tracked if t.lower().endswith(scope.DOC_SUFFIXES)
+                and any(p == "." or t == p or t.startswith(p.rstrip("/") + "/") for p in paths)]
+        extra = [p for p in paths if p not in tracked and Path(root, p).is_file()]
+        attrs = repo.attributes(root, scope.attr_paths(docs, sel) + extra, scope.ATTRIBUTES)
+        read = set(scope.select(docs, sel, attrs)[0])
+        if not docs and not extra:
+            print("No docs under " + ", ".join(paths))
+        for t in [*docs, *extra]:
+            v = scope.place(t, attrs.get(t))
+            if t in extra:
+                print(f"{LABELS[v.kind]:<12} {t} (untracked; a run reads only tracked files)  {v.rule}")
+            elif t in read and v.kind != "doc":
+                why = "--history" if v.kind == "history" and a.history else "named on the command line"
+                print(f"{'read':<12} {t}  {why}; a whole-repository run leaves it out: {v.rule}")
+            else:
+                print(f"{LABELS[v.kind]:<12} {t}  {v.rule}")
+        return 0
+    docs = [t for t in tracked if t.lower().endswith(scope.DOC_SUFFIXES)]
+    attrs = repo.attributes(root, docs, scope.ATTRIBUTES)
+    kinds: dict[str, list[str]] = {}
+    for d in docs:
+        kinds.setdefault(scope.place(d, attrs.get(d)).kind, []).append(d)
+    print("# Built-in rules, approximately, in .gitattributes form. Gage matches them ignoring case.\n"
+          "# Override one for a repository in .gitattributes, or for every repository in git's\n"
+          "# user attributes file (~/.config/git/attributes): `blog/** -gage-history` reads a\n"
+          "# blog, `examples/** gage-ignore` leaves a directory out.")
+    print("\n".join(scope.builtin_rules()))
+    print(f"\nHere, of {len(docs)} docs: " + ", ".join(
+        f"{len(kinds.get(k, []))} {LABELS[k]}" for k in ("doc", *scope.LEFT_OUT)))
+    for k in scope.LEFT_OUT:
+        groups: dict[str, int] = {}
+        for d in kinds.get(k, []):
+            head = _deciding_dir(d, k)
+            groups[head] = groups.get(head, 0) + 1
+        for head, n in sorted(groups.items()):
+            print(f"  {LABELS[k]:<12} {head}{f' ({n} docs)' if head.endswith('/') else ''}")
+    print("\n`gage scope PATH` shows the rule that decided each doc under PATH.")
+    return 0
+
+
 def cmd_selftest(_: argparse.Namespace) -> int:
     """Run the audit on the planted-drift fixture; any miss or extra is a failure."""
     def pairs(rows: Iterable[resolve.Finding], keep: Callable[[resolve.Finding], bool]) -> set[tuple[str, str]]:
@@ -136,6 +207,7 @@ examples:
   gage audit docs/ --exclude 'i18n/**'
   gage check                          staged work: fails when it makes a doc false
   gage check origin/main...HEAD       a pull request against its target, for CI
+  gage scope                          which docs a run leaves out, and how to change that
   gage selftest                       an offline smoke check of the install
 
 `gage <command> -h` has that command's flags. The guide:
@@ -152,7 +224,7 @@ def parser() -> argparse.ArgumentParser:
     a.add_argument("paths", nargs="*", help="directories or files to audit (default: the whole repository)")
     a.add_argument("--only", action="append", default=[], metavar="GLOB", help="audit only docs matching GLOB")
     a.add_argument("--exclude", action="append", default=[], metavar="GLOB", help="leave out docs matching GLOB")
-    a.add_argument("--history", action="store_true", help="also read changelogs and release notes")
+    a.add_argument("--history", action="store_true", help="also read changelogs, release notes and blogs")
     a.add_argument("--noisy", action="store_true", help="also judge unmarked names in prose (never blocking)")
     a.add_argument("--json", action="store_true", help="print findings as JSON")
     a.add_argument("--plan", action="store_true", help="say what would be read, then stop")
@@ -165,10 +237,15 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("--staged", action="store_true", help="check staged work against HEAD (the default)")
     c.add_argument("--only", action="append", default=[], metavar="GLOB", help="check only docs matching GLOB")
     c.add_argument("--exclude", action="append", default=[], metavar="GLOB", help="leave out docs matching GLOB")
-    c.add_argument("--history", action="store_true", help="also read changelogs and release notes")
+    c.add_argument("--history", action="store_true", help="also read changelogs, release notes and blogs")
     c.add_argument("--json", action="store_true", help="print flags as JSON")
     c.add_argument("--root", help="start the repository search here (default: the current directory)")
     c.set_defaults(fn=cmd_check, paths=[])
+    sc = sub.add_parser("scope", help="which docs a run reads, and the rule that leaves each other one out")
+    sc.add_argument("paths", nargs="*", help="explain the docs under these paths (default: the rules and a summary)")
+    sc.add_argument("--history", action="store_true", help="explain as `gage audit --history` would read")
+    sc.add_argument("--root", help="start the repository search here (default: the current directory)")
+    sc.set_defaults(fn=cmd_scope)
     s = sub.add_parser("selftest", help="offline smoke check: a built-in repository with planted drift")
     s.set_defaults(fn=cmd_selftest)
     return p

@@ -28,10 +28,18 @@ class AuditResult:
     history_left_out: list[str]
 
 
-def plan(root: Path, sel: scope.Scope) -> tuple[list[str], list[str]]:
-    """(tracked files, docs in scope): what a run would read, before it reads anything."""
+def select(root: Path, tracked: list[str], sel: scope.Scope,
+           rev: str | None = repo.WORKTREE) -> tuple[list[str], list[str]]:
+    """(docs in scope, history docs left out), with the attributes in force at `rev`."""
+    attrs = repo.attributes(root, scope.attr_paths(tracked, sel), scope.ATTRIBUTES, rev=rev)
+    return scope.select(tracked, sel, attrs)
+
+
+def plan(root: Path, sel: scope.Scope) -> tuple[list[str], list[str], list[str]]:
+    """(tracked files, docs in scope, history docs left out): what a run would read,
+    before it reads anything."""
     tracked = repo.tracked(root)
-    return tracked, scope.docs(tracked, sel)
+    return (tracked, *select(root, tracked, sel))
 
 
 def read_docs(root: Path, docs: list[str], noisy: bool) -> tuple[list[mentions_mod.Mention], list[str], list[str]]:
@@ -72,8 +80,8 @@ def gather(root: Path, tracked: list[str], found: list[mentions_mod.Mention],
 
 
 def run(root: Path, sel: scope.Scope, noisy: bool = False,
-        planned: tuple[list[str], list[str]] | None = None) -> AuditResult:
-    tracked, docs = planned or plan(root, sel)
+        planned: tuple[list[str], list[str], list[str]] | None = None) -> AuditResult:
+    tracked, docs, left_out = planned or plan(root, sel)
     found, unreadable, skipped = read_docs(root, docs, noisy)
     findings = resolve.resolve(found, gather(root, tracked, found))
-    return AuditResult(root, docs, found, findings, unreadable, skipped, scope.history_left_out(tracked, sel))
+    return AuditResult(root, docs, found, findings, unreadable, skipped, left_out)

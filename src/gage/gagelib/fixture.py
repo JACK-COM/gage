@@ -44,10 +44,21 @@ DOCS = {
     # A removal note cites the removed name on purpose, so its drift is only checked by
     # hand; the successor it points to is judged as usual (`retry_cap` was never in the
     # code), and so is the next line.
+    # A heading with a removal word makes its section a removal note, up to the next
+    # heading at its level; `get_user` under the next heading is judged as usual.
     "docs/upgrade.md": (
         "`RetryPolicy.max_retries` is removed in favor of `RetryPolicy.retry_cap`.\n"
-        "Accounts still come from `connectAccount`.\n"
+        "Accounts still come from `connectAccount`.\n\n"
+        "## Removed modules\n\n- `src/legacy_upload.py`\n\n### Details\n\n- `reports/`\n\n"
+        "## Users\n\nUsers load through `get_user`.\n"
     ),
+    # A blog announces releases, so it is history by default.
+    "docs/blog/launch.md": "Launch day: `connectAccount` is fast.\n",
+    # Attributes override the built-in rules (see .gitattributes below): `notes/` becomes
+    # history, `site/blog/` is read after all, and `examples/` is never read.
+    "notes/draft.md": "Draft: `get_user` is fast.\n",
+    "site/blog/howto.md": "How to: start from `src/legacy_upload.py`.\n",
+    "examples/demo.md": "Demo: `get_user` and `connectAccount`.\n",
 }
 
 BEFORE = {
@@ -65,7 +76,8 @@ BEFORE = {
     # generated. Both leave, and the names they held must not read as drift.
     "third_party/zlib/deflate.go": "zlib_level = 1\n",
     "gen/schema.go": "gen_field = 1\n",
-    ".gitattributes": "gen/** linguist-generated=true\n",
+    ".gitattributes": ("gen/** linguist-generated=true\nnotes/** gage-history\n"
+                       "site/blog/** -gage-history\nexamples/** gage-ignore\n"),
     # `zlib_window` leaves the own code but the vendored library still ships it, so it
     # stays live: presence counts bundled code even though history does not.
     "src/compress.py": "zlib_window = 15\n",
@@ -98,6 +110,8 @@ EXPECTED_DRIFT = {
     ("i18n/fr/guide.md", "RetryPolicy.max_retries"),
     ("README.md", "tasks.toml"),
     ("docs/upgrade.md", "connectAccount"),
+    ("docs/upgrade.md", "get_user"),
+    ("site/blog/howto.md", "src/legacy_upload.py"),
 }
 EXPECTED_UNKNOWN = {
     ("README.md", "config/missing.yml"),
@@ -107,10 +121,13 @@ EXPECTED_UNKNOWN = {
     ("docs/upgrade.md", "RetryPolicy.retry_cap"),
 }
 EXPECTED_AMBIGUOUS = {("README.md", "values.yaml")}
-EXPECTED_NOTED = {("docs/upgrade.md", "RetryPolicy.max_retries")}
+EXPECTED_NOTED = {("docs/upgrade.md", "RetryPolicy.max_retries"), ("docs/upgrade.md", "src/legacy_upload.py"),
+                  ("docs/upgrade.md", "reports/")}
 EXPECTED_HISTORY_DRIFT = {
     ("CHANGELOG.md", "connectAccount"),
     ("docs/release-notes/v2.md", "get_user"),
+    ("docs/blog/launch.md", "connectAccount"),
+    ("notes/draft.md", "get_user"),
 }
 EXPECTED_GENERATED = {("docs/guide.md", "tool_run")}
 EXPECTED_NOISY = {("docs/guide.md", "staleHelper")}

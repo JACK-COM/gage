@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
+from typing import Literal
 
 DOC_SUFFIXES = (".md", ".mdx", ".markdown")
 # Globs that keep documentation out of the code a mention is checked against: a name
@@ -30,8 +31,15 @@ NOT_CODE_GLOBS = DOC_GLOBS + THIRD_PARTY_GLOBS
 _SUFFIX = r"([-_.]v?\d[\w.]*)?(\.[a-z]{2}([-_][a-z]{2,4})?)?"
 HISTORY_FILE = re.compile(rf"(changelog|releases|release[-_]?notes){_SUFFIX}", re.I)
 ROOT_HISTORY_FILE = re.compile(rf"(changes|history|news){_SUFFIX}", re.I)
+# A blog announces releases, so its posts name what each release removed.
 HISTORY_DIRS = frozenset({"changelog", "changelogs", "release-notes", "release_notes", "releasenotes",
-                          "releases", ".changeset", ".changesets"})
+                          "releases", ".changeset", ".changesets", "blog"})
+# The attributes a repository (or a user, through core.attributesFile) sets to override
+# the built-in rules: `gage-history` marks a history doc and `-gage-history` reads one the
+# rules would leave out; `gage-ignore` leaves a doc out and `-gage-ignore` reads a
+# third-party one. An attribute nobody set leaves the built-in rule in force.
+ATTRIBUTES = ("gage-history", "gage-ignore")
+NO_ATTRS = {a: "unspecified" for a in ATTRIBUTES}
 
 
 @dataclass(frozen=True)
@@ -58,46 +66,113 @@ def third_party(path: str) -> bool:
     return any(fnmatchcase(lowered, g.lower()) for g in THIRD_PARTY_GLOBS)
 
 
-def history(path: str) -> bool:
-    """Whether `path` is a history document: a changelog-like file name, or a file under
-    a release-notes or changelog directory."""
+def history_rule(path: str) -> str | None:
+    """The built-in rule that makes `path` a history document, fit to print, or None: a
+    changelog-like file name, or a file under a release-notes, changelog or blog directory."""
     *dirs, name = path.split("/")
     stem = name.rsplit(".", 1)[0] if name.lower().endswith(DOC_SUFFIXES) else name
-    return (bool(HISTORY_FILE.fullmatch(stem)) or (not dirs and bool(ROOT_HISTORY_FILE.fullmatch(stem)))
-            or any(d.lower() in HISTORY_DIRS for d in dirs))
+    if HISTORY_FILE.fullmatch(stem) or (not dirs and ROOT_HISTORY_FILE.fullmatch(stem)):
+        return f"a changelog by its name, {name}"
+    hit = next((d for d in dirs if d.lower() in HISTORY_DIRS), None)
+    return f"under a {hit}/ directory" if hit else None
 
 
-def docs(tracked: list[str], scope: Scope) -> list[str]:
-    """The documentation files in scope, sorted."""
-    return _select(tracked, scope)[0]
+def history(path: str) -> bool:
+    """Whether `path` is a history document by the built-in rules; see `history_rule`."""
+    return history_rule(path) is not None
 
 
-def history_left_out(tracked: list[str], scope: Scope) -> list[str]:
+Kind = Literal["doc", "history", "ignored", "third-party", "not-doc"]
+LEFT_OUT: tuple[Kind, ...] = ("history", "ignored", "third-party")
+
+
+@dataclass(frozen=True)
+class Verdict:
+    kind: Kind
+    rule: str   # why, fit to print: the attribute or built-in rule that decided
+
+
+def place(path: str, attrs: dict[str, str] | None = None) -> Verdict:
+    """How a run treats `path` before any selector: an attribute that is set or unset
+    decides; otherwise the built-in rules do."""
+    a = attrs or NO_ATTRS
+    if not path.lower().endswith(DOC_SUFFIXES):
+        return Verdict("not-doc", "not Markdown or MDX")
+    if a.get("gage-ignore") == "set":
+        return Verdict("ignored", "the gage-ignore attribute is set")
+    if a.get("gage-ignore") != "unset" and third_party(path):
+        return Verdict("third-party", "built-in: a vendored directory; -gage-ignore reads it")
+    if a.get("gage-history") == "set":
+        return Verdict("history", "the gage-history attribute is set")
+    if a.get("gage-history") != "unset" and history(path):
+        return Verdict("history", f"built-in: {history_rule(path)}; -gage-history reads it")
+    if third_party(path):
+        return Verdict("doc", "read: -gage-ignore overrides the built-in vendored rule")
+    if history(path):
+        return Verdict("doc", "read: -gage-history overrides the built-in history rule")
+    return Verdict("doc", "read")
+
+
+def probe(root: str) -> str:
+    """The path asked about for a directory given on the command line: a doc inside it."""
+    return root.rstrip("/") + "/x.md"
+
+
+def attr_paths(tracked: list[str], scope: Scope) -> list[str]:
+    """Every path whose attributes `select` needs: the docs, and each given path as a file
+    and as a directory."""
+    roots = [r for r in _roots(scope) if r != "."]
+    return [p for p in tracked if p.lower().endswith(DOC_SUFFIXES)] + roots + [probe(r) for r in roots]
+
+
+def builtin_rules() -> list[str]:
+    """The built-in rules as .gitattributes lines to copy and negate. They approximate the
+    rules: Gage matches ignoring case and only a version or locale after a changelog's name
+    (`CHANGELOG-1.x`, not `CHANGELOG-guide`), and git patterns honour case."""
+    hist = ["CHANGELOG*", "RELEASES*", "RELEASE-NOTES*", "RELEASE_NOTES*", "RELEASENOTES*",
+            "/CHANGES*", "/HISTORY*", "/NEWS*"] + [f"**/{d}/**" for d in sorted(HISTORY_DIRS)]
+    third = [g for g in THIRD_PARTY_GLOBS if g.endswith("/**")]  # lockfiles hold no docs
+    return [f"{p:<22} gage-history" for p in hist] + [f"{p:<22} gage-ignore" for p in third]
+
+
+def docs(tracked: list[str], scope: Scope, attrs: dict[str, dict[str, str]] | None = None) -> list[str]:
+    """The documentation files in scope, sorted. Without `attrs` no attribute applies; a
+    run gets them from `audit.select`."""
+    return select(tracked, scope, attrs or {})[0]
+
+
+def history_left_out(tracked: list[str], scope: Scope, attrs: dict[str, dict[str, str]] | None = None) -> list[str]:
     """The history documents the scope would read with `history` set, sorted."""
-    return _select(tracked, scope)[1]
+    return select(tracked, scope, attrs or {})[1]
 
 
-def _select(tracked: list[str], scope: Scope) -> tuple[list[str], list[str]]:
+def _roots(scope: Scope) -> tuple[str, ...]:
+    return tuple(p.removeprefix("./").rstrip("/") or "." for p in scope.paths)
+
+
+def select(tracked: list[str], scope: Scope, attrs: dict[str, dict[str, str]]) -> tuple[list[str], list[str]]:
     """(docs, history docs left out). `fnmatchcase`'s `*` crosses `/`, so `i18n/**` and
-    `i18n/*` both cover a whole tree. A bundled library's docs are not the repository's,
-    and a history doc names removed code on purpose, so each is read only under a path
-    given inside its own kind (`vendor/x/`, `CHANGELOG.md`) or, for history, with `history`."""
-    roots = tuple(p.removeprefix("./").rstrip("/") or "." for p in scope.paths)
-    vendored = tuple(r for r in roots if third_party(r + "/x"))
-    historic = tuple(r for r in roots if history(r) or history(r + "/x.md"))
+    `i18n/*` both cover a whole tree. A doc that is history, ignored or third-party is read
+    only under a path given inside its own kind (`vendor/x/`, `CHANGELOG.md`, an ignored
+    directory) or, for history, with `history`."""
+    roots = _roots(scope)
+    named = {k: tuple(r for r in roots if r != "." and k in (place(r, attrs.get(r)).kind,
+                                                              place(probe(r), attrs.get(probe(r))).kind))
+             for k in LEFT_OUT}
     out, left_out = [], []
     for path in tracked:
-        if not path.lower().endswith(DOC_SUFFIXES):
+        v = place(path, attrs.get(path))
+        if v.kind == "not-doc":
             continue
         if roots and "." not in roots and not _under(path, roots):
             continue
-        if third_party(path) and not _under(path, vendored):
+        if v.kind in ("ignored", "third-party") and not _under(path, named[v.kind]):
             continue
         if scope.only and not any(fnmatchcase(path, g) for g in scope.only):
             continue
         if any(fnmatchcase(path, g) for g in scope.exclude):
             continue
-        if history(path) and not scope.history and not _under(path, historic):
+        if v.kind == "history" and not scope.history and not _under(path, named["history"]):
             left_out.append(path)
             continue
         out.append(path)

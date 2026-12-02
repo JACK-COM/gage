@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import sys
 from collections.abc import Generator, Iterable
 from contextlib import closing
 from functools import lru_cache
@@ -157,6 +158,35 @@ def read_many(root: Path, paths: list[str], rev: str) -> dict[str, str]:
         texts[path] = out[pos:pos + size].decode("utf-8-sig", "replace")
         pos += size + 1
     return texts
+
+
+def attributes(root: Path, paths: Iterable[str], names: tuple[str, ...],
+               rev: str | None = WORKTREE) -> dict[str, dict[str, str]]:
+    """Each path's state for each attribute in `names`: "set", "unset" (`-attr`),
+    "unspecified", or a value (`gage-history=no`), which Gage reads as unspecified. The
+    paths need not exist, so a directory is asked about through a file name inside it.
+    Attributes come from `rev`'s own .gitattributes, the repository's info/attributes and
+    the user's core.attributesFile. A git older than 2.40 has no `--source`, so a commit's
+    attributes come from the work tree instead, with a warning: a range check across a
+    change to .gitattributes may then judge a doc by the wrong rules."""
+    paths = [p for p in dict.fromkeys(paths) if p and "\0" not in p]
+    if not paths:
+        return {}
+    where = [] if rev is None else ["--cached"] if rev == INDEX else [f"--source={rev}"]
+    stdin = "\0".join(paths) + "\0"
+    try:
+        out = _git(root, "check-attr", "-z", "--stdin", *where, *names, stdin=stdin)
+    except RepoError as e:
+        if rev in (None, INDEX) or "source" not in str(e):
+            raise
+        print("gage: this git has no `check-attr --source` (git 2.40 or later); reading attributes "
+              "from the work tree instead", file=sys.stderr)
+        out = _git(root, "check-attr", "-z", "--stdin", *names, stdin=stdin)
+    fields = out.decode("utf-8", "replace").split("\0")
+    states: dict[str, dict[str, str]] = {}
+    for i in range(0, len(fields) - 2, 3):
+        states.setdefault(fields[i], {})[fields[i + 1]] = fields[i + 2]
+    return states
 
 
 def resolve_rev(root: Path, rev: str) -> str:

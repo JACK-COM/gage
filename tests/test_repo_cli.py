@@ -200,6 +200,55 @@ class CliTest(TempRepo):
         rows = {(f["doc"], f["certain"], f["noted"]) for f in json.loads(out)["findings"]}
         self.assertEqual(rows, {("README.md", True, False), ("docs/up.md", False, True)})
 
+    def test_relative_paths_resolve_from_root(self) -> None:
+        """Like `git -C`: with --root, `README.md` is the repository's, whatever the shell's directory."""
+        code, out, _ = self.run_cli("audit", "README.md")
+        self.assertEqual(code, 0)
+        self.assertIn("1 docs", out)
+        self.assertIn("README.md:1", out)
+
+    def test_scope_lists_rules_and_explains_paths(self) -> None:
+        self.commit({"CHANGELOG.md": "- `old_name`\n", "blog/post.md": "`old_name`\n", "ex/a.md": "`old_name`\n",
+                     ".gitattributes": "blog/** -gage-history\nex/** gage-ignore\n"})
+        code, out, _ = self.run_cli("scope", "--root", str(self.root))
+        self.assertEqual(code, 0)
+        self.assertRegex(out, r"\*\*/blog/\*\* +gage-history")
+        self.assertIn("Here, of 4 docs: 2 read, 1 history, 1 ignored, 0 third-party", out)
+        _, out, _ = self.run_cli("scope", "--root", str(self.root), ".")
+        rows = {line.split()[1]: line.split()[0] for line in out.splitlines()}
+        self.assertEqual(rows, {"CHANGELOG.md": "history", "blog/post.md": "read", "ex/a.md": "ignored",
+                                "README.md": "read"})
+        self.assertIn("-gage-history overrides", out)
+        # Named, each is read, as `gage audit CHANGELOG.md ex` would read it.
+        _, out, _ = self.run_cli("scope", "--root", str(self.root), "CHANGELOG.md", "ex")
+        self.assertEqual([line.split()[0] for line in out.splitlines()], ["read", "read"])
+        self.assertIn("named on the command line", out)
+        (self.root / "loose.md").write_text("x\n", encoding="utf-8")
+        _, out, _ = self.run_cli("scope", "--root", str(self.root), "loose.md")
+        self.assertIn("loose.md (untracked", out)
+        _, out, _ = self.run_cli("audit", "--all", "--json")
+        self.assertEqual(sorted(f["doc"] for f in json.loads(out)["findings"]), ["README.md", "blog/post.md"])
+
+    def test_check_reads_attributes_from_the_commit_it_checks(self) -> None:
+        self.commit({"notes/x.md": "See `old_name`.\n", ".gitattributes": "notes/** gage-history\n"})
+        (self.root / ".gitattributes").write_text("", encoding="utf-8")  # an unstaged edit
+        code, out, _ = self.run_cli("check", "HEAD~1..HEAD", "--json", "--root", str(self.root))
+        self.assertEqual((code, json.loads(out)["flags"]), (0, []))
+        _, out, _ = self.run_cli("audit", "--all", "--json")
+        self.assertIn("notes/x.md", {f["doc"] for f in json.loads(out)["findings"]})
+
+    def test_staged_check_reads_attributes_from_the_index(self) -> None:
+        self.commit({"notes/x.md": "Intro.\n"})
+        (self.root / ".gitattributes").write_text("notes/** gage-history\n", encoding="utf-8")
+        (self.root / "notes/x.md").write_text("Intro.\nSee `old_name`.\n", encoding="utf-8")
+        git(self.root, "add", "-A")
+        (self.root / ".gitattributes").write_text("", encoding="utf-8")  # unstaged: must not count
+        code, out, _ = self.run_cli("check", "--json", "--root", str(self.root))
+        self.assertEqual((code, json.loads(out)["flags"]), (0, []))
+        git(self.root, "add", "-A")  # now the index has no attribute, so the added line blocks
+        code, out, _ = self.run_cli("check", "--json", "--root", str(self.root))
+        self.assertEqual(code, 1)
+
     def test_path_outside_the_repository(self) -> None:
         code, _, err = self.run_cli("audit", "/")
         self.assertEqual(code, 2)
@@ -211,6 +260,30 @@ class CliTest(TempRepo):
             with redirect_stderr(err):
                 self.assertEqual(cli.main(["audit", "--all", "--root", d]), 2)
             self.assertIn("not inside a git repository", err.getvalue())
+
+
+class AttributesFallbackTest(TempRepo):
+    def test_old_git_without_source_reads_the_work_tree_and_warns(self) -> None:
+        self.commit({"a.md": "x\n"})
+        real = repo._git
+        def old_git(root, *args, **kw):  # noqa: ANN001, ANN002, ANN003, ANN202
+            if any(a.startswith("--source=") for a in args):
+                raise repo.RepoError("error: unknown option `source=abc'")
+            return real(root, *args, **kw)
+        err = io.StringIO()
+        with mock.patch.object(repo, "_git", old_git), redirect_stderr(err):
+            got = repo.attributes(self.root, ["a.md"], ("gage-history",), rev="HEAD")
+        self.assertEqual(got, {"a.md": {"gage-history": "unspecified"}})
+        self.assertIn("2.40", err.getvalue())
+
+    def test_other_failures_are_not_swallowed(self) -> None:
+        self.commit({"a.md": "x\n"})
+        with mock.patch.object(repo, "_git", side_effect=repo.RepoError("fatal: bad object")):
+            with self.assertRaises(repo.RepoError):
+                repo.attributes(self.root, ["a.md"], ("gage-history",), rev="HEAD")
+        with mock.patch.object(repo, "_git", side_effect=repo.RepoError("unknown option `source'")):
+            with self.assertRaises(repo.RepoError):
+                repo.attributes(self.root, ["a.md"], ("gage-history",), rev=repo.INDEX)
 
 
 class CheckTest(TempRepo):
