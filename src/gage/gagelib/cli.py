@@ -126,10 +126,24 @@ def cmd_selftest(_: argparse.Namespace) -> int:
     return 1 if bad else 0
 
 
+EXAMPLES = """\
+examples:
+  gage audit --all                    every doc's drift, with the commit that caused it
+  gage audit docs/ --exclude 'i18n/**'
+  gage check                          staged work: fails when it makes a doc false
+  gage check origin/main...HEAD       a pull request against its target, for CI
+  gage selftest                       an offline smoke check of the install
+
+`gage <command> -h` has that command's flags. The guide:
+https://github.com/JACK-COM/homebrew-panoply/blob/main/docs/gage/README.md"""
+
+
 def parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="gage", description="Finds documentation that no longer matches the code under it.")
+    p = argparse.ArgumentParser(
+        prog="gage", description="gage: catch docs that drifted from the code they describe.",
+        epilog=EXAMPLES, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("-v", "--version", action="version", version=f"gage {__version__}")
-    sub = p.add_subparsers(dest="verb", required=True)
+    sub = p.add_subparsers(dest="verb", title="commands", metavar="<command>")
     a = sub.add_parser("audit", help="report docs that name code the repository no longer has")
     a.add_argument("paths", nargs="*", help="directories or files to audit (default: the whole repository)")
     a.add_argument("--only", action="append", default=[], metavar="GLOB", help="audit only docs matching GLOB")
@@ -141,7 +155,7 @@ def parser() -> argparse.ArgumentParser:
     a.add_argument("--fail-on-drift", action="store_true", help="exit 1 when any drift is found")
     a.add_argument("--root", help="start the repository search here (default: the current directory)")
     a.set_defaults(fn=cmd_audit)
-    c = sub.add_parser("check", help="fail when a change makes the docs drift (staged work by default)")
+    c = sub.add_parser("check", help="fail a change that makes a doc drift; staged work by default")
     c.add_argument("range", nargs="?", help="a..b, a...b (from their merge base, as a pull request) or a commit")
     c.add_argument("--staged", action="store_true", help="check staged work against HEAD (the default)")
     c.add_argument("--only", action="append", default=[], metavar="GLOB", help="check only docs matching GLOB")
@@ -149,13 +163,17 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("--json", action="store_true", help="print flags as JSON")
     c.add_argument("--root", help="start the repository search here (default: the current directory)")
     c.set_defaults(fn=cmd_check, paths=[])
-    s = sub.add_parser("selftest", help="run on a built-in repository with planted drift")
+    s = sub.add_parser("selftest", help="offline smoke check: a built-in repository with planted drift")
     s.set_defaults(fn=cmd_selftest)
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
-    a = parser().parse_args(argv)
+    p = parser()
+    a = p.parse_args(argv)
+    if a.verb is None:
+        p.print_help(sys.stderr)
+        return 2
     try:
         return int(a.fn(a))
     except (RepoError, UsageError) as e:

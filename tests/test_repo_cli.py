@@ -238,6 +238,13 @@ class EntryPointTest(unittest.TestCase):
                 cli.main([flag])
             self.assertEqual((done.exception.code, out.getvalue().split()[0]), (0, "gage"), flag)
 
+    def test_no_command_prints_help(self) -> None:
+        err = io.StringIO()
+        with redirect_stderr(err):
+            self.assertEqual(cli.main([]), 2)
+        self.assertIn("commands:", err.getvalue())
+        self.assertIn("examples:", err.getvalue())
+
 
 class FirstCommitTest(unittest.TestCase):
     def test_check_before_any_commit(self) -> None:
