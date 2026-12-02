@@ -128,7 +128,7 @@ def cmd_selftest(_: argparse.Namespace) -> int:
 
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="gage", description="Finds documentation that no longer matches the code under it.")
-    p.add_argument("--version", action="version", version=f"gage {__version__}")
+    p.add_argument("-v", "--version", action="version", version=f"gage {__version__}")
     sub = p.add_subparsers(dest="verb", required=True)
     a = sub.add_parser("audit", help="report docs that name code the repository no longer has")
     a.add_argument("paths", nargs="*", help="directories or files to audit (default: the whole repository)")

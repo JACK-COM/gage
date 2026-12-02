@@ -230,6 +230,14 @@ class EntryPointTest(unittest.TestCase):
         entry = Path(__file__).resolve().parents[1] / "src" / "gage" / "gage.py"
         self.assertTrue(os.access(entry, os.X_OK), f"chmod +x {entry}")
 
+    def test_short_version_flag(self) -> None:
+        """-v prints the version, as it does for every Panoply piece."""
+        for flag in ("-v", "--version"):
+            out = io.StringIO()
+            with redirect_stdout(out), self.assertRaises(SystemExit) as done:
+                cli.main([flag])
+            self.assertEqual((done.exception.code, out.getvalue().split()[0]), (0, "gage"), flag)
+
 
 class FirstCommitTest(unittest.TestCase):
     def test_check_before_any_commit(self) -> None:
