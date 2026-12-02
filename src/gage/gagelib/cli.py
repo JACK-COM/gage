@@ -2,7 +2,7 @@
 engine and a result to the reporter.
 
 Exit codes: 0 ran clean (or drift found without --fail-on-drift), 1 drift found with
---fail-on-drift or a failed selftest, 2 a usage or repository error, 3 declined at the
+--fail-on-drift, a check that blocks, or a failed selftest, 2 a usage or repository error, 3 declined at the
 confirmation prompt, 130 interrupted."""
 from __future__ import annotations
 
@@ -11,9 +11,10 @@ import os
 import sys
 import tempfile
 from collections.abc import Callable, Iterable
+from collections.abc import Set as AbstractSet
 from pathlib import Path
 
-from . import __version__, audit, fixture, report, resolve, scope
+from . import __version__, audit, check, fixture, repo, report, resolve, scope
 from .repo import RepoError, find_root
 
 # A whole-repo audit past this many docs asks first when a person is at the terminal.
@@ -64,6 +65,40 @@ def cmd_audit(a: argparse.Namespace) -> int:
     return 1 if a.fail_on_drift and drifted else 0
 
 
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # git's empty tree, for a first commit
+
+
+def _ends(root: Path, spec: str | None, staged: bool) -> tuple[str, str]:
+    """(base, head) for a check: staged work against HEAD by default; `a..b` from a to b;
+    `a...b` from their merge base, as a pull request compares; a lone `a` from a to HEAD."""
+    if staged or not spec:
+        try:
+            return repo.resolve_rev(root, "HEAD"), repo.INDEX
+        except RepoError:
+            return EMPTY_TREE, repo.INDEX
+    if "..." in spec:
+        a, b = spec.split("...", 1)
+        head = repo.resolve_rev(root, b or "HEAD")
+        return repo.merge_base(root, repo.resolve_rev(root, a or "HEAD"), head), head
+    if ".." in spec:
+        a, b = spec.split("..", 1)
+        return repo.resolve_rev(root, a or "HEAD"), repo.resolve_rev(root, b or "HEAD")
+    return repo.resolve_rev(root, spec), repo.resolve_rev(root, "HEAD")
+
+
+def cmd_check(a: argparse.Namespace) -> int:
+    root = find_root(Path(a.root or ".").resolve())
+    if a.staged and a.range:
+        raise UsageError("give --staged or a range, not both")
+    try:
+        base, head = _ends(root, a.range, a.staged)
+    except RepoError as e:
+        raise UsageError(f"cannot read the range {a.range!r}: {e}") from e
+    result = check.run(root, base, head, _selector(a, root))
+    print(report.check_json(result) if a.json else report.check_text(result))
+    return 1 if any(fl.blocking for fl in result.flags) else 0
+
+
 def cmd_selftest(_: argparse.Namespace) -> int:
     """Run the audit on the planted-drift fixture; any miss or extra is a failure."""
     def pairs(rows: Iterable[resolve.Finding], keep: Callable[[resolve.Finding], bool]) -> set[tuple[str, str]]:
@@ -74,13 +109,17 @@ def cmd_selftest(_: argparse.Namespace) -> int:
         plain = audit.run(root, scope.Scope()).findings
         loud = audit.run(root, scope.Scope(), noisy=True).findings
         narrowed = audit.run(root, scope.Scope(exclude=("i18n/**",))).findings
-    checks = [
+        base = repo.resolve_rev(root, "HEAD")
+        flags = check.run(fixture.stage(root), base, repo.INDEX, scope.Scope()).flags
+    checks: list[tuple[str, AbstractSet[tuple[str, ...]], AbstractSet[tuple[str, ...]]]] = [
         ("drift", pairs(plain, lambda f: f.certain), fixture.EXPECTED_DRIFT),
         ("never in the repository", pairs(plain, lambda f: f.kind.startswith("unknown")), fixture.EXPECTED_UNKNOWN),
         ("built at runtime", pairs(plain, lambda f: f.kind == "generated-name"), fixture.EXPECTED_GENERATED),
         ("--noisy prose", pairs(loud, lambda f: f.mention.noisy), fixture.EXPECTED_NOISY),
         ("--exclude i18n/**", pairs(narrowed, lambda f: f.certain),
          {e for e in fixture.EXPECTED_DRIFT if not e[0].startswith("i18n/")}),
+        ("check on a staged change", {(fl.finding.mention.doc, fl.finding.mention.text, fl.reason) for fl in flags},
+         fixture.EXPECTED_CHECK),
     ]
     bad = [(name, want - have, have - want) for name, have, want in checks if have != want]
     for name, missed, extra in bad:
@@ -105,6 +144,14 @@ def parser() -> argparse.ArgumentParser:
     a.add_argument("--fail-on-drift", action="store_true", help="exit 1 when any drift is found")
     a.add_argument("--root", help="start the repository search here (default: the current directory)")
     a.set_defaults(fn=cmd_audit)
+    c = sub.add_parser("check", help="fail when a change makes the docs drift (staged work by default)")
+    c.add_argument("range", nargs="?", help="a..b, a...b (from their merge base, as a pull request) or a commit")
+    c.add_argument("--staged", action="store_true", help="check staged work against HEAD (the default)")
+    c.add_argument("--only", action="append", default=[], metavar="GLOB", help="check only docs matching GLOB")
+    c.add_argument("--exclude", action="append", default=[], metavar="GLOB", help="leave out docs matching GLOB")
+    c.add_argument("--json", action="store_true", help="print flags as JSON")
+    c.add_argument("--root", help="start the repository search here (default: the current directory)")
+    c.set_defaults(fn=cmd_check, paths=[])
     s = sub.add_parser("selftest", help="run on a built-in repository with planted drift")
     s.set_defaults(fn=cmd_selftest)
     return p

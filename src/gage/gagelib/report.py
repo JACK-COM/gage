@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .audit import AuditResult
+    from .check import CheckResult, Flag
     from .resolve import Finding
 
 
@@ -68,4 +69,42 @@ def as_json(r: AuditResult) -> str:
         } for f in r.findings],
         "unreadable": r.unreadable,
         "skipped": r.skipped,
+    }, indent=2)
+
+
+CHECK_WHY = {
+    "removed-here": "this change removes {missing}, and the doc still cites it",
+    "cites-drift": "added by this change, but {why}",
+    "removed-maybe-built": "this change removes {missing} as a literal, but the code still builds names from its parts",
+    "added-unknown": "added by this change, and {missing} was never in this repository",
+}
+
+
+def _flag_line(fl: Flag) -> str:
+    f = fl.finding
+    why = CHECK_WHY[fl.reason].format(missing=f.missing, why=_why(f))
+    return f"  {f.mention.doc}:{f.mention.line}  `{f.mention.text}`  {why}"
+
+
+def check_text(r: CheckResult) -> str:
+    block = sorted((fl for fl in r.flags if fl.blocking), key=lambda fl: (fl.finding.mention.doc, fl.finding.mention.line))
+    warn = sorted((fl for fl in r.flags if not fl.blocking), key=lambda fl: (fl.finding.mention.doc, fl.finding.mention.line))
+    head = "staged changes" if r.head == ":" else r.head[:9]
+    out = [f"gage check: {head} against {r.base[:9]}, {len(r.docs)} docs"]
+    if block:
+        out += ["", f"Blocking: {len(block)}", *(_flag_line(fl) for fl in block)]
+    if warn:
+        out += ["", f"Check by hand: {len(warn)}", *(_flag_line(fl) for fl in warn)]
+    if not block:
+        out += ["", "This change adds no drift."]
+    return "\n".join(out)
+
+
+def check_json(r: CheckResult) -> str:
+    return json.dumps({
+        "base": r.base, "head": r.head, "docs": len(r.docs),
+        "flags": [{
+            "doc": fl.finding.mention.doc, "line": fl.finding.mention.line, "text": fl.finding.mention.text,
+            "reason": fl.reason, "blocking": fl.blocking, "kind": fl.finding.kind, "missing": fl.finding.missing,
+        } for fl in r.flags],
     }, indent=2)

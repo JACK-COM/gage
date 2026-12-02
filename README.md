@@ -1,6 +1,6 @@
 # Gage
 
-Docs that still match the code. Gage reads a git repository's Markdown, finds every code name and file path the docs mention, and reports the ones the code once had and no longer has, with the commit that removed them.
+Docs that still match the code. Gage reads a git repository's Markdown, finds every code name and file path the docs mention, and reports the ones the code once had and no longer has, with the commit that removed them. `gage audit` shows the drift a repository already carries; `gage check` stops a commit or pull request from adding more.
 
 ```
 $ gage audit docs/
@@ -18,7 +18,7 @@ Gage needs no annotations and keeps no index. It works from what git already rec
 
 ## What it reports
 
-- **Drifted.** A name or path the code once had and no longer has. Gage names the commit that removed the name, or deleted or renamed the file, so a reader sees when the doc went stale and what replaced it. These findings are decidable, and they are the only ones a future `gage check` will block on.
+- **Drifted.** A name or path the code once had and no longer has. Gage names the commit that removed the name, or deleted or renamed the file, so a reader sees when the doc went stale and what replaced it. These findings are decidable, and they are the only kind `gage check` blocks on.
 - **Possibly built at runtime.** A name that left the code as a literal while its parts remain, such as `tool_run` when the code now builds `f"tool_{verb}"`. Check these by hand.
 - **Never in this repository.** A name or path no commit ever held: another system's API, a user's config file, or a typo. Gage reports it and never blocks on it.
 
@@ -31,6 +31,7 @@ Names match by segment: `RetryPolicy.max_retries` counts as present when both `R
 ```
 gage audit [paths ...] [--only GLOB] [--exclude GLOB] [--noisy] [--json] [--plan] [--all]
            [--fail-on-drift] [--root DIR]
+gage check [--staged | BASE..HEAD | BASE...HEAD | BASE] [--only GLOB] [--exclude GLOB] [--json] [--root DIR]
 gage selftest
 ```
 
@@ -40,13 +41,34 @@ With no paths, `gage audit` finds the repository root from the current directory
 
 `gage selftest` builds a small repository with planted drift and fails if Gage misses any of it or reports anything else.
 
+## Guarding commits and pull requests
+
+`gage check` reads every doc in scope at the head of a change, since a code change can make an untouched doc false, and judges only the drift the change adds. It blocks, exiting 1, when the change removes a name or path a doc still cites, or when a doc line the change adds cites something already drifted. Drift that was there before the change never blocks; `gage audit` reports it. A removed name the code may still build at runtime, and a never-seen name on an added line (often a typo), are listed for a person to check and never block.
+
+With no range it checks staged work against `HEAD`, which makes it a pre-commit hook. With lefthook:
+
+```yaml
+pre-commit:
+  commands:
+    gage:
+      run: gage check --staged
+```
+
+In CI, compare the pull request with its target branch from their merge base:
+
+```
+gage check origin/main...HEAD
+```
+
+Any hook runner works the same way: Gage is a command with an exit code.
+
 ## Requirements
 
 Python 3.11 or later and git. Gage reads only tracked files: the docs from the working tree, so uncommitted edits count, and the code through `git grep` and `git log`. It ignores any `GIT_*` variables it inherits, so it is safe to run inside a git hook.
 
 ## Status
 
-Early. `audit` works on Markdown and MDX in any language's repository. `check`, a guard for staged changes and pull requests that fails only on drift a change introduces, comes next, followed by stale-sentence detection from `git blame`.
+Early. `audit` and `check` work on Markdown and MDX in a repository of any language. Stale-sentence detection from `git blame`, which needs per-language definitions, comes next.
 
 ## License
 

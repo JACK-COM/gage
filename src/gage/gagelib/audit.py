@@ -48,18 +48,19 @@ def read_docs(root: Path, docs: list[str], noisy: bool) -> tuple[list[mentions_m
     return found, unreadable, skipped
 
 
-def gather(root: Path, tracked: list[str], found: list[mentions_mod.Mention]) -> Facts:
-    """Everything `resolve` needs about these mentions, from the code and its history.
-    History is read only for what the code lacks today, so its cost follows the drift."""
+def gather(root: Path, tracked: list[str], found: list[mentions_mod.Mention],
+           rev: str | None = repo.WORKTREE) -> Facts:
+    """Everything `resolve` needs about these mentions, from the code at `rev` and its
+    history. History is read only for what the code lacks, so its cost follows the drift."""
     want = resolve.words(found)
-    present = repo.present(root, want, exclude=CODE_ONLY)
-    in_code = repo.present(root, resolve.path_texts(found), exclude=CODE_ONLY, whole_word=False)
-    removed = repo.removals(root, want - present, exclude=CODE_ONLY)
-    history = repo.path_changes(root) if resolve.dead_paths(found, tracked, in_code) else []
+    present = repo.present(root, want, exclude=CODE_ONLY, rev=rev)
+    in_code = repo.present(root, resolve.path_texts(found), exclude=CODE_ONLY, whole_word=False, rev=rev)
+    removed = repo.removals(root, want - present, exclude=CODE_ONLY, rev=rev)
+    history = repo.path_changes(root, rev) if resolve.dead_paths(found, tracked, in_code) else []
     parts = [p for name in removed for p in resolve.splits(name)]
     forms = {form: pre for pre, _ in parts for form in resolve.literal_forms(pre)}
-    seen = repo.present(root, forms, exclude=CODE_ONLY, whole_word=False)
-    suffixes = repo.present(root, {rest for _, rest in parts}, exclude=CODE_ONLY)
+    seen = repo.present(root, forms, exclude=CODE_ONLY, whole_word=False, rev=rev)
+    suffixes = repo.present(root, {rest for _, rest in parts}, exclude=CODE_ONLY, rev=rev)
     return Facts(tracked, present, in_code, removed, history, {forms[f] for f in seen}, suffixes)
 
 

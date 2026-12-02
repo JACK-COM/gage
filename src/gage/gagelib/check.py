@@ -1,0 +1,88 @@
+"""`gage check`: the drift a change introduces, and nothing older. The change runs from
+`base` (a commit) to `head` (the index for staged work, or a commit). Every doc in scope
+is read at `head`, since a code change can make an untouched doc false.
+
+A finding blocks when the change itself took the thing away (present at `base`, gone at
+`head`), or when a doc line the change adds cites something already drifted. Drift that
+was already there at `base` is the audit's business, so `base` is the ratchet and no
+baseline file is kept. A doc line the change adds that names something never in the
+repository warns: it is a typo or another system's name, and only a person can tell."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import audit, mentions as mentions_mod, repo, resolve, scope
+
+
+@dataclass(frozen=True)
+class Flag:
+    finding: resolve.Finding
+    reason: str      # "removed-here", "cites-drift", "removed-maybe-built" or "added-unknown"
+
+    @property
+    def blocking(self) -> bool:
+        return self.reason in ("removed-here", "cites-drift")
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    root: Path
+    base: str
+    head: str
+    docs: list[str]
+    flags: list[Flag]
+
+
+def _introduced(findings: list[resolve.Finding], root: Path, base: str) -> set[resolve.Finding]:
+    """Findings whose missing name or path the code still had at `base`."""
+    names = {f.missing for f in findings if f.mention.kind == "name"}
+    paths = [f.mention for f in findings if f.mention.kind == "path"]
+    base_tracked = repo.tracked(root, base)
+    present = repo.present(root, names, exclude=audit.CODE_ONLY, rev=base)
+    in_code = repo.present(root, resolve.path_texts(paths), exclude=audit.CODE_ONLY, whole_word=False, rev=base)
+    dead_at_base = set(resolve.dead_paths(paths, base_tracked, in_code))
+    return {f for f in findings
+            if (f.mention.kind == "name" and f.missing in present)
+            or (f.mention.kind == "path" and f.mention not in dead_at_base)}
+
+
+def _maybe_built(findings: set[resolve.Finding], root: Path, head: str) -> set[resolve.Finding]:
+    """Removed names the code at `head` may still build at runtime: a string or template
+    prefix plus a word that remain. Tested here directly, since a staged removal is not in
+    history yet and so never reaches `resolve`'s runtime test."""
+    names = [f for f in findings if f.mention.kind == "name"]
+    parts = [p for f in names for p in resolve.splits(f.missing)]
+    if not parts:
+        return set()
+    forms = {form: pre for pre, _ in parts for form in resolve.literal_forms(pre)}
+    seen = repo.present(root, forms, exclude=audit.CODE_ONLY, whole_word=False, rev=head)
+    suffixes = repo.present(root, {rest for _, rest in parts}, exclude=audit.CODE_ONLY, rev=head)
+    prefixes = {forms[f] for f in seen}
+    return {f for f in names if resolve.assemblable(f.missing, prefixes, suffixes)}
+
+
+def run(root: Path, base: str, head: str, sel: scope.Scope) -> CheckResult:
+    tracked = repo.tracked(root, head)
+    docs = scope.docs(tracked, sel)
+    texts = repo.read_many(root, docs, head)
+    found: list[mentions_mod.Mention] = []
+    for doc in docs:
+        if doc in texts:
+            found.extend(mentions_mod.extract(doc, texts[doc]))
+    findings = resolve.resolve(found, audit.gather(root, tracked, found, rev=head))
+    introduced = _introduced(findings, root, base)
+    built = _maybe_built(introduced, root, head)
+    added = repo.added_lines(root, base, head, scope.DOC_GLOBS)
+    flags = []
+    for f in findings:
+        on_added = f.mention.line in added.get(f.mention.doc, set())
+        if f in built:
+            flags.append(Flag(f, "removed-maybe-built"))
+        elif f in introduced:
+            flags.append(Flag(f, "removed-here"))
+        elif on_added and f.certain:
+            flags.append(Flag(f, "cites-drift"))
+        elif on_added and f.kind.startswith("unknown"):
+            flags.append(Flag(f, "added-unknown"))
+    return CheckResult(root, base, head, docs, flags)

@@ -79,6 +79,32 @@ EXPECTED_GENERATED = {("docs/guide.md", "tool_run")}
 EXPECTED_NOISY = {("docs/guide.md", "staleHelper")}
 
 
+# A change staged on top of the fixture for `check`. It removes `backoff`, which the
+# README cites, adds a doc line citing `connectAccount` (drifted before this change), and
+# adds one naming `brand_new_typo`, which never existed. The older drift must stay quiet.
+STAGED = {
+    "src/retry.py": AFTER["src/retry.py"].replace("backoff", "wait_for"),
+    "docs/new.md": "# New\n\nConnect with `connectAccount`, then call `brand_new_typo`.\n",
+    # `job_send` leaves the code as a literal while `"job_` and `send` remain, so the
+    # check may not block on it: the staged twin of the audit's runtime case.
+    "src/jobs.py": "verb = 'send'\nname = f\"job_{verb}\"\n",
+}
+STAGED_BEFORE = {"src/jobs.py": "job_send = 1\n", "docs/jobs.md": "Jobs run through `job_send`.\n"}
+EXPECTED_CHECK = {
+    ("README.md", "RetryPolicy.backoff()", "removed-here"),
+    ("docs/new.md", "connectAccount", "cites-drift"),
+    ("docs/new.md", "brand_new_typo", "added-unknown"),
+    ("docs/jobs.md", "job_send", "removed-maybe-built"),
+}
+
+
+def stage(root: Path) -> Path:
+    """Stage STAGED on a built fixture, uncommitted; returns `root`."""
+    _write(root, STAGED)
+    _git(root, "add", "-A")
+    return root
+
+
 def _git(root: Path, *args: str) -> None:
     env = {**clean_env(), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
     conf = ["-c", "user.name=gage", "-c", "user.email=gage@example.invalid",
@@ -99,7 +125,7 @@ def build(root: Path) -> Path:
     _write(root, {**DOCS, **BEFORE})
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "-m", "before")
-    _write(root, AFTER)
+    _write(root, {**AFTER, **STAGED_BEFORE})
     for rel in DELETED:
         _git(root, "rm", "-q", rel)
     for old, new in RENAMED.items():

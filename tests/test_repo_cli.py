@@ -123,5 +123,65 @@ class CliTest(TempRepo):
             self.assertIn("not inside a git repository", err.getvalue())
 
 
+class CheckTest(TempRepo):
+    def run_check(self, *args: str) -> tuple[int, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = cli.main(["check", *args, "--root", str(self.root)])
+        return code, out.getvalue() + err.getvalue()
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.commit({"a.py": "def keep_name():\n    pass\n\ndef old_name():\n    pass\n",
+                     "README.md": "Use `keep_name` and `old_name`.\n"}, "one")
+
+    def test_clean_staged_change_passes(self) -> None:
+        (self.root / "b.py").write_text("x = 1\n", encoding="utf-8")
+        git(self.root, "add", "-A")
+        code, out = self.run_check()
+        self.assertEqual(code, 0, out)
+        self.assertIn("adds no drift", out)
+
+    def test_staged_removal_blocks(self) -> None:
+        (self.root / "a.py").write_text("def keep_name():\n    pass\n", encoding="utf-8")
+        git(self.root, "add", "-A")
+        code, out = self.run_check("--json")
+        self.assertEqual(code, 1)
+        flags = json.loads(out)["flags"]
+        self.assertEqual([(f["text"], f["reason"]) for f in flags], [("old_name", "removed-here")])
+
+    def test_unstaged_edits_are_not_judged(self) -> None:
+        (self.root / "a.py").write_text("def keep_name():\n    pass\n", encoding="utf-8")
+        self.assertEqual(self.run_check()[0], 0)
+
+    def test_ranges(self) -> None:
+        self.commit({"a.py": "def keep_name():\n    pass\n"}, "two")
+        self.assertEqual(self.run_check("HEAD~1..HEAD")[0], 1)
+        self.assertEqual(self.run_check("HEAD~1...HEAD")[0], 1)
+        self.assertEqual(self.run_check("HEAD~1")[0], 1)
+        # The old drift is the base now, so a later unrelated change passes.
+        self.commit({"b.py": "y = 2\n"}, "three")
+        self.assertEqual(self.run_check("HEAD~1..HEAD")[0], 0)
+
+    def test_bad_range(self) -> None:
+        code, out = self.run_check("no-such-ref..HEAD")
+        self.assertEqual(code, 2)
+        self.assertIn("cannot read the range", out)
+
+
+class FirstCommitTest(unittest.TestCase):
+    def test_check_before_any_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            git(root, "init", "-q", "-b", "main")
+            (root / "README.md").write_text("Call `never_written`.\n", encoding="utf-8")
+            git(root, "add", "-A")
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = cli.main(["check", "--root", d])
+            self.assertEqual(code, 0, out.getvalue())
+            self.assertIn("never_written", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
