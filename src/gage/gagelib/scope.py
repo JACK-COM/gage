@@ -2,6 +2,7 @@
 returns a subset, so `audit` and `check` share one selector."""
 from __future__ import annotations
 
+import posixpath
 import re
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
@@ -33,14 +34,19 @@ THIRD_PARTY_GLOBS = (
 )
 # Generated or rendered documentation that is not the repository's code either: a roff man
 # page (`django-admin.1`). Its history never dates drift.
-RENDERED_DOC_GLOBS = tuple(f"**/*.{n}" for n in range(1, 10))
+RENDERED_DOC_GLOBS = tuple(f"**/man/**/*.{n}" for n in range(1, 10))
 NOT_CODE_GLOBS: list[str] = DOC_GLOBS + list(THIRD_PARTY_GLOBS) + list(RENDERED_DOC_GLOBS)
 _RST_DIRS: dict[str, tuple[str, ...]] = {}    # Sphinx directory -> extra suffixes read as rst
 _OTHER_DIRS: dict[str, tuple[str, ...]] = {}  # Sphinx directory -> suffixes another parser reads
+_EXCLUDES: dict[str, tuple[str, ...]] = {}    # Sphinx directory -> its `exclude_patterns`
+# Files a Sphinx directory holds under a source suffix that are never sources: a project's
+# `requirements.txt` or `LICENSE.txt` beside a root conf.py reading `.txt`.
+NOT_SOURCES = re.compile(r"(requirements|constraints|license|licence|copying|notice|authors|cmakelists|robots)"
+                         r"([-_.][\w.-]*)?\.\w+$", re.I)
 
 
 def configure(rst: dict[str, tuple[str, ...]], other: dict[str, tuple[str, ...]] | None = None,
-              confs: tuple[str, ...] = ()) -> None:
+              confs: tuple[str, ...] = (), excludes: dict[str, tuple[str, ...]] | None = None) -> None:
     """Set one run's Sphinx rules (see `sphinx.rules`): suffixes read as reStructuredText
     under each Sphinx directory, suffixes another parser reads there, and the Sphinx
     conf.py files, which configure the docs build and whose edits never date drift."""
@@ -48,7 +54,9 @@ def configure(rst: dict[str, tuple[str, ...]], other: dict[str, tuple[str, ...]]
     _RST_DIRS.update(rst)
     _OTHER_DIRS.clear()
     _OTHER_DIRS.update(other or {})
-    extra = [f"{d}/**/*{s}" if d else f"**/*{s}" for d, sufs in rst.items() for s in sufs]
+    _EXCLUDES.clear()
+    _EXCLUDES.update(excludes or {})
+    extra = [f"{d}/**/*{s}" if d else f"**/*{s}" for d, sufs in rst.items() for s in sufs]  # a superset: is_rst narrows
     DOC_GLOBS[:] = [*_BASE_DOC_GLOBS, *extra]
     NOT_CODE_GLOBS[:] = [*DOC_GLOBS, *THIRD_PARTY_GLOBS, *RENDERED_DOC_GLOBS, *confs]
 
@@ -57,11 +65,26 @@ def _under_dir(path: str, d: str) -> bool:
     return not d or path.startswith(d + "/")
 
 
+def _nearest(path: str, dirs: dict[str, tuple[str, ...]]) -> str | None:
+    """The deepest of `dirs` holding `path`: the conf.py that governs it."""
+    held = [d for d in dirs if _under_dir(path, d)]
+    return max(held, key=len) if held else None
+
+
 def is_rst(path: str) -> bool:
-    """Whether `path` is read as reStructuredText: a `.rst`, or a suffix a Sphinx conf.py
-    above it names (Django's `.txt`)."""
+    """Whether `path` is read as reStructuredText: a `.rst`, or a suffix the nearest Sphinx
+    conf.py above it names (Django's `.txt`), unless its `exclude_patterns`, a `_build`
+    directory or a project file name (`requirements.txt`) says it is no source."""
     low = path.lower()
-    return low.endswith(".rst") or any(_under_dir(path, d) and low.endswith(s) for d, s in _RST_DIRS.items())
+    if low.endswith(".rst"):
+        return True
+    d = _nearest(path, _RST_DIRS)
+    if d is None or not low.endswith(_RST_DIRS[d]):
+        return False
+    rel = path[len(d) + 1:] if d else path
+    if "_build/" in f"/{rel}" or NOT_SOURCES.match(posixpath.basename(rel)):
+        return False
+    return not any(fnmatchcase(rel, g) or fnmatchcase(rel, g.rstrip("/") + "/*") for g in _EXCLUDES.get(d, ()))
 
 
 def is_doc(path: str) -> bool:
@@ -230,7 +253,8 @@ def unread(tracked: list[str], sel: Scope) -> list[str]:
     roots = _roots(sel)
     out = []
     for t in tracked:
-        other = any(_under_dir(t, d) and t.lower().endswith(s) for d, s in _OTHER_DIRS.items())
+        near = _nearest(t, _OTHER_DIRS)
+        other = near is not None and bool(_OTHER_DIRS[near]) and t.lower().endswith(_OTHER_DIRS[near])
         if not (t.lower().endswith(UNREAD_SUFFIXES) or other) or third_party(t):
             continue
         if roots and "." not in roots and not _under(t, roots):

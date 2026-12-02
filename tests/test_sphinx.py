@@ -31,9 +31,16 @@ class SuffixesTest(unittest.TestCase):
         r = sphinx.rules({"docs/conf.py": 'source_suffix = {".txt": "restructuredtext", ".ipynb": "nb"}\n',
                           "app/conf.py": "DEBUG = True\n",
                           "Doc/conf.py": "import x\nsource_suffix = x.S\nhtml_theme = 'a'\n"}, scope.DOC_SUFFIXES)
-        self.assertEqual((r.rst, r.other, set(r.confs)), ({"docs": (".txt",)}, {"docs": (".ipynb",)},
+        self.assertEqual((r.rst, r.other, set(r.confs)), ({"docs": (".txt",), "Doc": ()}, {"docs": (".ipynb",), "Doc": ()},
                                                           {"Doc/conf.py", "docs/conf.py"}))
         self.assertEqual(len(r.notes), 1)
+
+    def test_a_change_the_literal_reading_cannot_follow_is_computed(self) -> None:
+        for text in ("extensions = []\nsource_suffix = ['.rst']\nsource_suffix += ['.txt']\n",
+                     "extensions = []\nsource_suffix = {'.rst': 'restructuredtext'}\nsource_suffix.update(x)\n",
+                     "extensions = []\nif x:\n    source_suffix = '.txt'\n"):
+            self.assertEqual(sphinx.suffixes(text), (None, True), text)
+        self.assertEqual(sphinx.excludes("exclude_patterns = ['_build', 'drafts/*']\n"), ("_build", "drafts/*"))
 
 
 class ConfigureTest(unittest.TestCase):
@@ -50,6 +57,18 @@ class ConfigureTest(unittest.TestCase):
         scope.configure({})
         self.assertFalse(scope.is_doc("docs/topics/sql.txt"))
         self.assertNotIn("docs/**/*.txt", scope.DOC_GLOBS)
+
+    def test_the_nearest_conf_governs(self) -> None:
+        scope.configure({"docs": (".txt",), "docs/sub": ()})
+        self.assertTrue(scope.is_rst("docs/a.txt"))
+        self.assertFalse(scope.is_rst("docs/sub/a.txt"))
+
+    def test_a_root_conf_reads_no_project_files_or_excluded_paths(self) -> None:
+        scope.configure({"": (".txt",)}, excludes={"": ("drafts", "_templates/*")})
+        self.assertTrue(scope.is_rst("guide/intro.txt"))
+        for path in ("requirements.txt", "requirements-dev.txt", "LICENSE.txt", "CMakeLists.txt",
+                     "_build/html/a.txt", "drafts/b.txt", "_templates/c.txt"):
+            self.assertFalse(scope.is_rst(path), path)
 
 
 if __name__ == "__main__":

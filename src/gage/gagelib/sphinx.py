@@ -25,6 +25,7 @@ class Rules:
     other: dict[str, tuple[str, ...]] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
     confs: list[str] = field(default_factory=list)  # the conf.py files that are Sphinx's
+    excludes: dict[str, tuple[str, ...]] = field(default_factory=dict)  # per directory: `exclude_patterns`
 
 
 def configs(tracked: list[str]) -> list[str]:
@@ -47,7 +48,7 @@ def suffixes(text: str) -> tuple[dict[str, str] | None, bool]:
     `source_suffix` is computed; absent, it is Sphinx's default, `.rst`."""
     try:
         tree = ast.parse(text)
-    except (SyntaxError, ValueError):
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
         return None, False
     assigned: set[str] = set()
     found: dict[str, str] | None = {".rst": "restructuredtext"}
@@ -68,7 +69,43 @@ def suffixes(text: str) -> tuple[dict[str, str] | None, bool]:
                     found[key] = parser
                 else:
                     found = None
+    if _changed_elsewhere(tree):
+        found = None
     return found, bool(assigned & SPHINX_NAMES)
+
+
+def _is_suffix(node: ast.expr) -> bool:
+    return isinstance(node, ast.Name) and node.id == "source_suffix"
+
+
+def _changed_elsewhere(tree: ast.Module) -> bool:
+    """Whether `source_suffix` changes anywhere the top-level literal reading cannot follow:
+    `+=`, a method call (`.update`, `.append`), or an assignment inside `if` or `try`."""
+    top = {id(n) for n in tree.body}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.AugAssign) and _is_suffix(node.target):
+            return True
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and _is_suffix(node.func.value):
+            return True
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and id(node) not in top:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if any(_is_suffix(t) or (isinstance(t, ast.Subscript) and _is_suffix(t.value)) for t in targets):
+                return True
+    return False
+
+
+def excludes(text: str) -> tuple[str, ...]:
+    """A literal top-level `exclude_patterns`, the globs Sphinx never reads as sources."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return ()
+    found: tuple[str, ...] = ()
+    for node in tree.body:
+        if (isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "exclude_patterns" for t in node.targets)):
+            value = _literal(node.value)
+            found = tuple(value) if isinstance(value, (list, tuple)) and all(isinstance(v, str) for v in value) else ()
+    return found
 
 
 def _as_map(value: object) -> dict[str, str] | None:
@@ -91,14 +128,17 @@ def rules(texts: dict[str, str], read_suffixes: tuple[str, ...]) -> Rules:
             continue
         out.confs.append(path)
         where = posixpath.dirname(path)
+        out.excludes[where] = excludes(texts[path])
+        # Every Sphinx directory gets an entry, an empty one included, so a nearer conf.py
+        # that reads only `.rst` overrides a farther one that reads `.txt`.
+        out.rst[where] = ()
+        out.other[where] = ()
         if found is None:
             out.notes.append(f"{path}: source_suffix is computed, so only .rst is read under {where or 'the root'}")
             continue
         rst = tuple(s.lower() for s, p in found.items() if p.lower() in RST_PARSERS and s.lower() not in read_suffixes)
         other = tuple(s.lower() for s, p in found.items()
                       if p.lower() not in RST_PARSERS and p.lower() != "markdown" and s.lower() not in read_suffixes)
-        if rst:
-            out.rst[where] = rst
-        if other:
-            out.other[where] = other
+        out.rst[where] = rst
+        out.other[where] = other
     return out

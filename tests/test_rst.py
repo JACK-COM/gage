@@ -81,15 +81,19 @@ class ExtractTest(unittest.TestCase):
         text = (".. code-block:: python\n\n    def dictfetchall(cursor):\n        pass\n\n"
                 ">>> class MultiEmailField(Field): pass\n\n"
                 "Call ``dictfetchall()`` and ``MultiEmailField.clean()``, not ``acme.fetch_all``.\n")
-        self.assertEqual([t for _, t, _, _ in read(text)], ["acme.fetch_all"])
+        got = {m.text: m.local for m in mentions.extract("docs/api.rst", text)}
+        self.assertEqual(got, {"dictfetchall()": True, "MultiEmailField.clean()": True, "acme.fetch_all": False})
 
     def test_markdown_examples_define_names_too(self) -> None:
-        text = "```js\nconst fetcher = make()\n```\nPass `fetcher.run()` to `acme.start`.\n"
-        self.assertEqual([m.text for m in mentions.extract("docs/a.md", text)], ["acme.start"])
+        text = ("```js\nconst fetcher = make()\n```\n```toml\nmax_retries = 3\n```\n"
+                "Pass `fetcher.run()` to `acme.start`; set `max_retries`.\n")
+        got = {m.text: m.local for m in mentions.extract("docs/a.md", text)}
+        self.assertEqual(got, {"fetcher.run()": True, "acme.start": False, "max_retries": False})
 
     def test_country_domains_and_data_files(self) -> None:
-        self.assertEqual([mentions.classify(t) for t in ("djangocon.eu", "volcano.tif", "tnsnames.ora", "tensor.to()")],
-                         [None, "path", "path", "name"])
+        self.assertEqual([mentions.classify(t) for t in ("djangocon.eu", "volcano.tif", "tnsnames.ora", "tensor.to()",
+                                                         "ssl_opts.ca", "self.ch")],
+                         [None, "path", "path", "name", "name", "name"])
 
 
 if __name__ == "__main__":

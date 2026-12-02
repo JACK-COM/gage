@@ -569,6 +569,16 @@ class RuntimeBuiltTest(TempRepo):
         kinds = {f["text"]: f["kind"] for f in json.loads(out.getvalue())["findings"]}
         self.assertEqual(kinds, {"acme_queue_jobs_total": "unknown-built", "acme_queue_lost_total": "unknown-name"})
 
+    def test_a_doc_example_excuses_a_name_only_the_doc_defines(self) -> None:
+        self.commit({"app/s.py": "class Settings:\n    timeout = 1\n", "docs/a.md": "ok\n"}, "one")
+        self.commit({"app/s.py": "class Settings:\n    pass\n",
+                     "docs/a.md": ("```py\nclass Settings: pass\nclass Helper: pass\n```\n"
+                                   "Set `Settings.timeout`; call `Helper.run()`.\n")}, "two")
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            cli.main(["audit", "--all", "--json", "--unknown", "--root", str(self.root)])
+        self.assertEqual([f["text"] for f in json.loads(out.getvalue())["findings"]], ["Settings.timeout"])
+
     def test_joined_pieces_must_share_a_file(self) -> None:
         self.commit({"app/a.py": 'd = {"user": 1}\n', "app/b.py": 'e = {"count": 2}\n',
                      "docs/a.md": "See `user_count`.\n"}, "one")

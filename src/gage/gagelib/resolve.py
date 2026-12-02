@@ -85,7 +85,7 @@ def template_pattern(prefixes: Iterable[str]) -> str:
     (`get_%s_permissions"`), or a quoted prefix joined with `+` (`"tool_" + verb`). A bare
     `"get_"` in a comparison builds nothing, and neither does `_get_%s`."""
     alt = "|".join(re.escape(p) for p in sorted(prefixes, key=len, reverse=True))
-    return (rf"(?<!\w)(?:{alt}){PLACEHOLDER}\w*[^\s\"'`]*[\"'`]?"
+    return (rf"(?<!\w)(?:{alt}){PLACEHOLDER}\w*(?:(?:[.\-/:]|{PLACEHOLDER})[^\s\"'`()\[\],;]*)?[\"'`]?"
             rf"|([\"'])(?:{alt})\1\s*\+")
 
 
@@ -249,6 +249,8 @@ def resolve(mentions: list[Mention], facts: Facts) -> list[Finding]:
             else:
                 out.append(Finding(m, "unknown-path", m.text))
             continue
+        if m.local and m.segments[0] not in facts.present:
+            continue  # the doc's own example defines it, and the code never had it
         gone = [s for s in m.segments if s not in facts.present]
         if not gone:
             continue

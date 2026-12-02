@@ -108,7 +108,7 @@ def built(root: Path, names: set[str], rev: str | None, never: frozenset[str] = 
 
 
 def configure(root: Path, tracked: list[str], rev: str | None) -> None:
-    """Read each Sphinx conf.py (from the work tree, or at `rev`) and set the run's doc
+    """Read each Sphinx conf.py (from the work tree, or at `rev`, INDEX included) and set the run's doc
     suffixes from it, naming on stderr any whose `source_suffix` is computed."""
     confs = sphinx.configs(tracked)
     if rev is None:
@@ -116,7 +116,7 @@ def configure(root: Path, tracked: list[str], rev: str | None) -> None:
     else:
         texts = repo.read_many(root, confs, rev) if confs else {}
     rules = sphinx.rules(texts, scope.DOC_SUFFIXES)
-    scope.configure(rules.rst, rules.other, tuple(rules.confs))
+    scope.configure(rules.rst, rules.other, tuple(rules.confs), rules.excludes)
     for note in rules.notes:
         print(f"gage: {note}", file=sys.stderr)
 

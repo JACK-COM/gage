@@ -235,6 +235,9 @@ class ResolveTest(unittest.TestCase):
         pre = {"list_", "set_", "report_", "pair_"}
         shapes = resolve.templates([m.group(0) for m in re.finditer(resolve.template_pattern(pre), code)], pre)
         self.assertEqual(shapes, {"list_": {""}, "set_": {""}, "pair_": {"*"}})
+        bare = "call(run_%s, y)\nx = $(make_$kind)\n"
+        found = [m.group(0) for m in re.finditer(resolve.template_pattern({"run_", "make_"}), bare)]
+        self.assertEqual(resolve.templates(found, {"run_", "make_"}), {"run_": {"*"}, "make_": {"*"}})
 
 
 class AuditFixtureTest(unittest.TestCase):

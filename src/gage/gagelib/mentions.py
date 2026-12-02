@@ -13,7 +13,7 @@ check that needs no parser and works in any language.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 # Extensions that make a span a file path rather than a dotted name (`os.path` is a name,
 # `config.yml` a path). A closed list on purpose: an open `\.\w+$` reads `os.path` as a file.
@@ -29,11 +29,10 @@ FILE_EXTS = frozenset(["py", "pyi", "js", "mjs", "cjs", "jsx", "ts", "tsx", "vue
 AUTODOC = re.compile(r"^\s*:::\s+([A-Za-z_][\w.]*)\s*$")
 BARE_FILES = frozenset(["Makefile", "Dockerfile", "Gemfile", "Rakefile", "Procfile", "Brewfile", "Vagrantfile"])
 # Last segments that make a dotted span a host name, never code.
-# Country codes a project's host often uses; never `to`, `in`, `it`, `is`, `at`, `no` or
-# `be`, which are method and attribute names as often (`tensor.to()`).
+# Country codes only where no common attribute shares them: `ca` (a certificate), `ch` (a
+# channel), `es`, `fi`, `pl` and `se` are code names as often as hosts.
 TLDS = frozenset(["com", "org", "net", "io", "dev", "ai", "app", "co", "uk", "us", "edu", "gov", "info", "biz", "me",
-                  "eu", "de", "fr", "jp", "cn", "ru", "nl", "ca", "au", "br", "es", "ch", "se", "pl", "cz", "fi",
-                  "kr", "tw", "nz", "ie", "ly", "gg", "tv", "cc", "fm"])
+                  "eu", "de", "fr", "jp", "cn", "ru", "nl", "au", "br", "cz", "kr", "tw", "nz"])
 
 IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
 NAME = re.compile(rf"^{IDENT}(?:(?:\.|::|#){IDENT})*(?:\(\))?$")
@@ -65,8 +64,10 @@ LINKS = re.compile(r"\]\([^()]*\)|https?://\S+")  # `[^()]` keeps a run of unclo
 # Prose tokens worth judging under --noisy: dotted, snake_case or camelCase only.
 # A definition in a doc's own example (`def dictfetchall(cursor):`, `class MultiEmailField`,
 # `const fetcher = ...`): the doc made the name, so citing it is not a claim about the code.
-DEFINES = re.compile(r"^\s*(?:(?:async\s+)?def|class|function|func|fn|const|let|var|type|interface|struct|enum)\s+([A-Za-z_]\w*)"
-                     r"|^\s*([A-Za-z_]\w*)\s*(?::[^=]+)?=(?!=)")
+# Keywords only: a bare `name = value` line is as often a config example (`max_retries = 3`)
+# or a keyword argument, which is the doc's claim about the code, not its own name.
+DEFINES = re.compile(r"^\s*(?:(?:async\s+)?def|class|function|func|fn|const|let|var|type|interface|struct|enum)"
+                     r"\s+([A-Za-z_]\w*)")
 NOISY = re.compile(rf"(?<![\w`/.-])({IDENT}(?:(?:\.|::){IDENT})+|[a-z0-9]+_[a-z0-9_]+|[a-z]+[A-Z][A-Za-z0-9]*)(?:\(\))?(?![\w`/-])")
 
 
@@ -78,6 +79,7 @@ class Mention:
     kind: str         # "name" or "path"
     noisy: bool = False
     noted: bool = False  # in a removal note: drift here is cited on purpose, so a person checks it
+    local: bool = False  # its head names something the doc's own example defines
 
     @property
     def segments(self) -> tuple[str, ...]:
@@ -121,13 +123,15 @@ def classify(span: str) -> str | None:
 def defined(line: str) -> set[str]:
     """The name a line of example code defines, if any."""
     m = DEFINES.match(line)
-    return {m.group(1) or m.group(2)} if m else set()
+    return {m.group(1)} if m else set()
 
 
 def doc_local(found: list[Mention], local: set[str]) -> list[Mention]:
-    """`found` without names the doc's own examples define, whole (`dictfetchall()`) or as
-    the qualifier (`MultiEmailField.clean()` after `class MultiEmailField`)."""
-    return [m for m in found if m.kind != "name" or not {m.segments[0], m.segments[-1]} & local]
+    """`found`, marking names whose head the doc's own examples define (`dictfetchall()`,
+    `MultiEmailField.clean()` after `class MultiEmailField`). `resolve` skips one only when
+    the code lacks that head too: a doc that sketches `class Settings` and cites
+    `Settings.timeout` still makes a claim about the repository's own Settings."""
+    return [replace(m, local=True) if m.kind == "name" and m.segments[0] in local else m for m in found]
 
 
 def _prose(line: str) -> str:
