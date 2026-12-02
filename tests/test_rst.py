@@ -77,6 +77,20 @@ class ExtractTest(unittest.TestCase):
             ".. versionchanged:: 2.0\n   Added ``new_opt``; removed ``old_opt``.\n")}
         self.assertEqual(got, {"new_opt": False, "old_opt": True})
 
+    def test_names_the_docs_own_examples_define_are_not_mentions(self) -> None:
+        text = (".. code-block:: python\n\n    def dictfetchall(cursor):\n        pass\n\n"
+                ">>> class MultiEmailField(Field): pass\n\n"
+                "Call ``dictfetchall()`` and ``MultiEmailField.clean()``, not ``acme.fetch_all``.\n")
+        self.assertEqual([t for _, t, _, _ in read(text)], ["acme.fetch_all"])
+
+    def test_markdown_examples_define_names_too(self) -> None:
+        text = "```js\nconst fetcher = make()\n```\nPass `fetcher.run()` to `acme.start`.\n"
+        self.assertEqual([m.text for m in mentions.extract("docs/a.md", text)], ["acme.start"])
+
+    def test_country_domains_and_data_files(self) -> None:
+        self.assertEqual([mentions.classify(t) for t in ("djangocon.eu", "volcano.tif", "tnsnames.ora", "tensor.to()")],
+                         [None, "path", "path", "name"])
+
 
 if __name__ == "__main__":
     unittest.main()

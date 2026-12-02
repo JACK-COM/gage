@@ -72,7 +72,8 @@ def is_doc(path: str) -> bool:
 # repository root, where they are a changelog by convention. A version suffix
 # (`CHANGELOG-1.x`) and a locale tag (`CHANGELOG.zh-CN`) both match.
 _SUFFIX = r"([-_.]v?\d[\w.]*)?(\.[a-z]{2}([-_][a-z]{2,4})?)?"
-HISTORY_FILE = re.compile(rf"(changelog|releases|release[-_]?notes){_SUFFIX}", re.I)
+# A deprecation timeline (Django's `deprecation.txt`) lists what each release removes.
+HISTORY_FILE = re.compile(rf"(changelog|releases|release[-_]?notes|deprecations?|deprecation[-_]timeline){_SUFFIX}", re.I)
 ROOT_HISTORY_FILE = re.compile(rf"(changes|history|news){_SUFFIX}", re.I)
 # A blog announces releases, so its posts name what each release removed.
 HISTORY_DIRS = frozenset({"changelog", "changelogs", "release-notes", "release_notes", "releasenotes",

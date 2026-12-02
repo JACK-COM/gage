@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import re
 
-from .mentions import CLAUSE, REMOVAL, SUCCESSOR, Mention, classify
+from .mentions import CLAUSE, REMOVAL, SUCCESSOR, Mention, classify, defined, doc_local
 
 DIRECTIVE = re.compile(r"^(\s*)\.\.\s+(?:([\w-]+):)?([\w-]+)::(.*)$")
 OBJECTS = frozenset(["class", "function", "method", "attribute", "exception", "data", "decorator", "property",
@@ -82,15 +82,18 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
     module = ""
     levels: list[str] = []            # adornment characters, in order of first use
     section: int | None = None        # a removal section's level
+    local: set[str] = set()           # names the doc's own examples define
     for n, line in enumerate(lines, 1):
         stripped = line.strip()
         ind = _indent(line)
         if skip_doctest:
             if stripped:
+                local |= defined(stripped.removeprefix(">>>").removeprefix("...").strip())
                 continue
             skip_doctest = False
         if skip_at is not None:
             if not stripped or ind > skip_at:
+                local |= defined(line)
                 continue
             skip_at = None
         if options and stripped and OPTION.match(line):
@@ -102,6 +105,7 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
             if ind > literal_after:
                 skip_at = literal_after
                 literal_after = None
+                local |= defined(line)
                 continue
             literal_after = None
         if not stripped:
@@ -120,6 +124,7 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
             continue
         if stripped.startswith(">>>"):
             skip_doctest = True
+            local |= defined(stripped.removeprefix(">>>").strip())
             continue
         directive = DIRECTIVE.match(line)
         if directive:
@@ -176,4 +181,4 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
                                    noted=in_note or any(a <= at < b for a, b in ranges)))
         if not directive and stripped.endswith("::"):
             literal_after = ind  # a paragraph ending `::`; a directive line ends so too
-    return out
+    return doc_local(out, local)

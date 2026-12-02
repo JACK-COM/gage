@@ -169,6 +169,11 @@ class ScopeTest(unittest.TestCase):
         self.assertEqual(scope.docs(tracked, scope.Scope(paths=("docs/release-notes",))), ["docs/release-notes/v2.md"])
         self.assertEqual(scope.history_left_out(tracked, scope.Scope(paths=("docs/",))), ["docs/release-notes/v2.md"])
 
+    def test_a_deprecation_timeline_is_history(self) -> None:
+        tracked = ["docs/internals/deprecation.rst", "docs/deprecations.md", "docs/deprecated-apis.md"]
+        self.assertEqual(scope.history_left_out(tracked, scope.Scope()),
+                         ["docs/deprecations.md", "docs/internals/deprecation.rst"])
+
     def test_third_party_docs_only_when_asked(self) -> None:
         tracked = ["README.md", "vendor/lib/README.md", "web/node_modules/x/README.md", "docs/vendor.md"]
         self.assertEqual(scope.docs(tracked, scope.Scope()), ["README.md", "docs/vendor.md"])

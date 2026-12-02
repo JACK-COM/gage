@@ -19,13 +19,21 @@ from dataclasses import dataclass
 # `config.yml` a path). A closed list on purpose: an open `\.\w+$` reads `os.path` as a file.
 FILE_EXTS = frozenset(["py", "pyi", "js", "mjs", "cjs", "jsx", "ts", "tsx", "vue", "rb", "rake", "go", "java", "kt", "kts", "swift", "c", "h", "cc", "cpp", "hpp", "rs", "php", "cs", "css", "scss", "sass", "less", "html", "htm", "md", "mdx", "markdown", "rst", "txt", "json", "yml", "yaml", "toml", "ini", "cfg", "conf", "env", "sh", "bash", "zsh", "fish", "sql", "xml", "lock", "gradle", "plist", "csv", "tsv", "svg", "png", "jpg", "jpeg", "gif", "webp", "ico", "erb", "haml",
                        # certificates and archives, never code (`key`, `log` and `pub` stay names: `settings.key`)
-                       "pem", "crt", "cer", "csr", "p12", "pfx", "der", "jks", "pdf", "zip", "gz", "tgz"])
+                       "pem", "crt", "cer", "csr", "p12", "pfx", "der", "jks", "pdf", "zip", "gz", "tgz",
+                       # data, media, fonts and office files a doc names as files (`volcano.tif`, `tnsnames.ora`)
+                       "tif", "tiff", "bmp", "avif", "heic", "ora", "tar", "bz2", "xz", "7z", "db", "sqlite", "sqlite3",
+                       "mo", "po", "pot", "xls", "xlsx", "docx", "pptx", "mp3", "mp4", "wav", "webm", "woff", "woff2",
+                       "ttf", "otf", "eot", "wasm", "patch", "diff"])
 # An autodoc directive (mkdocstrings `::: pkg.Name`) names the API it renders, and the docs
 # build fails without it, so it reads as a marked mention.
 AUTODOC = re.compile(r"^\s*:::\s+([A-Za-z_][\w.]*)\s*$")
 BARE_FILES = frozenset(["Makefile", "Dockerfile", "Gemfile", "Rakefile", "Procfile", "Brewfile", "Vagrantfile"])
 # Last segments that make a dotted span a host name, never code.
-TLDS = frozenset(["com", "org", "net", "io", "dev", "ai", "app", "co", "uk", "us", "edu", "gov", "info", "biz", "me"])
+# Country codes a project's host often uses; never `to`, `in`, `it`, `is`, `at`, `no` or
+# `be`, which are method and attribute names as often (`tensor.to()`).
+TLDS = frozenset(["com", "org", "net", "io", "dev", "ai", "app", "co", "uk", "us", "edu", "gov", "info", "biz", "me",
+                  "eu", "de", "fr", "jp", "cn", "ru", "nl", "ca", "au", "br", "es", "ch", "se", "pl", "cz", "fi",
+                  "kr", "tw", "nz", "ie", "ly", "gg", "tv", "cc", "fm"])
 
 IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
 NAME = re.compile(rf"^{IDENT}(?:(?:\.|::|#){IDENT})*(?:\(\))?$")
@@ -55,6 +63,10 @@ HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]")
 CLAUSE = re.compile(r"(?:[^;.!?|]|(?<=\d)\.(?=\d))+")
 LINKS = re.compile(r"\]\([^()]*\)|https?://\S+")  # `[^()]` keeps a run of unclosed `](` linear
 # Prose tokens worth judging under --noisy: dotted, snake_case or camelCase only.
+# A definition in a doc's own example (`def dictfetchall(cursor):`, `class MultiEmailField`,
+# `const fetcher = ...`): the doc made the name, so citing it is not a claim about the code.
+DEFINES = re.compile(r"^\s*(?:(?:async\s+)?def|class|function|func|fn|const|let|var|type|interface|struct|enum)\s+([A-Za-z_]\w*)"
+                     r"|^\s*([A-Za-z_]\w*)\s*(?::[^=]+)?=(?!=)")
 NOISY = re.compile(rf"(?<![\w`/.-])({IDENT}(?:(?:\.|::){IDENT})+|[a-z0-9]+_[a-z0-9_]+|[a-z]+[A-Z][A-Za-z0-9]*)(?:\(\))?(?![\w`/-])")
 
 
@@ -106,6 +118,18 @@ def classify(span: str) -> str | None:
     return None
 
 
+def defined(line: str) -> set[str]:
+    """The name a line of example code defines, if any."""
+    m = DEFINES.match(line)
+    return {m.group(1) or m.group(2)} if m else set()
+
+
+def doc_local(found: list[Mention], local: set[str]) -> list[Mention]:
+    """`found` without names the doc's own examples define, whole (`dictfetchall()`) or as
+    the qualifier (`MultiEmailField.clean()` after `class MultiEmailField`)."""
+    return [m for m in found if m.kind != "name" or not {m.segments[0], m.segments[-1]} & local]
+
+
 def _prose(line: str) -> str:
     """`line` with code spans and link targets blanked, so `remove_user` or a URL never
     reads as a removal word; blanking keeps every offset."""
@@ -137,6 +161,7 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
         return rst.extract(doc, text, noisy)
     out: list[Mention] = []
     fence: tuple[str, int] | None = None
+    local: set[str] = set()  # names the doc's own examples define
     section: int | None = None  # the level of the removal heading whose section this is
     for n, line in enumerate(text.split("\n"), 1):
         m = FENCE.match(line)
@@ -150,6 +175,7 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
                 fence = None
                 continue
         if fence:
+            local |= defined(line)
             continue
         heading = HEADING.match(line)
         if heading:
@@ -173,4 +199,4 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
             for tok in NOISY.finditer(prose):
                 if code_shaped(tok.group(0)):
                     out.append(Mention(doc, n, tok.group(0), "name", noisy=True))
-    return out
+    return doc_local(out, local)
