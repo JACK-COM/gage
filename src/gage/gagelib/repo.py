@@ -12,8 +12,8 @@ import os
 import posixpath
 import re
 import subprocess
-import threading
 import sys
+import threading
 from collections.abc import Generator, Iterable
 from contextlib import closing
 from functools import lru_cache
@@ -76,12 +76,15 @@ def _stream(root: Path, *args: str, stdin: str | None = None) -> Generator[str, 
                                 env=clean_env(root))
     except FileNotFoundError as e:
         raise RepoError("git is not installed or not on PATH") from e
-    if stdin is not None:
-        assert proc.stdin is not None
-        proc.stdin.write(stdin.encode())
-        proc.stdin.close()
     assert proc.stdout is not None
     try:
+        if stdin is not None:
+            assert proc.stdin is not None
+            try:
+                proc.stdin.write(stdin.encode())
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass  # git exited early; its stderr, read below, says why
         for raw in proc.stdout:
             yield raw.decode("utf-8", "replace").rstrip("\n")
     finally:
@@ -198,12 +201,18 @@ def attributes(root: Path, paths: Iterable[str], names: tuple[str, ...],
     return states
 
 
+def _climbs(path: str) -> bool:
+    """Whether `path` leaves the repository (`../x`, `a/../../x`); `..data/x` does not."""
+    n = posixpath.normpath(path)
+    return n == ".." or n.startswith("../")
+
+
 def ignored(root: Path, paths: Iterable[str]) -> set[str]:
     """Which of `paths` the work tree's .gitignore files exclude: data a repository keeps
     out of git on purpose, so a doc naming it is not a broken link."""
     # git refuses the whole call over one path outside the repository (`../x`, `/etc/x`).
     paths = [p for p in dict.fromkeys(paths) if p and "\0" not in p and "\n" not in p
-             and not p.startswith("/") and not posixpath.normpath(p).startswith("..")]
+             and not p.startswith("/") and not _climbs(p)]
     if not paths:
         return set()
     out = _git(root, "check-ignore", "-z", "--stdin", ok=(0, 1), stdin="\0".join(paths) + "\0")
@@ -415,10 +424,12 @@ DATA_FILES = (".json", ".jsonl", ".ndjson", ".yaml", ".yml", ".toml", ".csv", ".
 CODE_DATA_NAMES = ("/cmakelists.txt",)  # data by extension, code by name
 
 
-# The removal walk splits a long history across this many git processes at most, never
-# into slices under MIN_CHUNK commits, where a process's start-up outweighs its share.
+# The removal walk reads the newest SERIAL_FIRST commits alone, then splits what remains
+# across this many git processes at most, never into slices under MIN_CHUNK commits,
+# where a process's start-up outweighs its share.
 MAX_WALKERS = 8
 MIN_CHUNK = 2000
+SERIAL_FIRST = 1000
 
 
 def removals(root: Path, words: Iterable[str], exclude: Iterable[str], rev: str | None = WORKTREE) -> dict[str, Change]:
@@ -434,44 +445,57 @@ def removals(root: Path, words: Iterable[str], exclude: Iterable[str], rev: str 
 
     A data file deleted whole (DATA_FILES) removes no name: docs often define vocabulary
     that only working files used, and deleting those files leaves the vocabulary standing."""
-    pending = set(words)
     start = _history_start(root, rev)
-    if start is None or not pending:
+    if start is None or not words:
         return {}
     spec = _pathspec(exclude, own=True)
-    commits = _git(root, "rev-list", *start, *spec).decode().split()
-    chunks = min(os.cpu_count() or 1, MAX_WALKERS, len(commits) // MIN_CHUNK)
-    if chunks < 2:
-        return _walk(root, [*start, *spec], None, pending, 0, {}, threading.Lock())
-    # Contiguous slices of git's own order, newest first: a word's answer is the newest
-    # slice that removed it, so the result is the serial walk's, at about 1/N the wall time.
-    size = -(-len(commits) // chunks)
     claimed: dict[str, tuple[int, Change]] = {}
-    lock = threading.Lock()
+    lock, stop = threading.Lock(), threading.Event()
+    # Most names left the code recently, so the newest SERIAL_FIRST commits are walked
+    # alone first; listing the whole history to slice it costs CPython 96 seconds.
+    seen = _walk(root, [*start, "-n", str(SERIAL_FIRST)], spec, None, set(words), 0, claimed, lock, stop)
+    pending = set(words) - set(claimed)
+    if pending and seen >= SERIAL_FIRST:
+        commits = _git(root, "rev-list", *start, *spec).decode().split()[SERIAL_FIRST:]
+        _walk_slices(root, spec, commits, pending, claimed, lock, stop)
+    return {w: change for w, (_, change) in claimed.items()}
+
+
+def _walk_slices(root: Path, spec: list[str], commits: list[str], words: set[str],
+                 claimed: dict[str, tuple[int, Change]], lock: threading.Lock, stop: threading.Event) -> None:
+    """Walk `commits` in contiguous slices of git's own order, one git process each: a
+    word's answer is the newest slice that removed it, so the result is the serial walk's.
+    One slice's failure, or an interrupt, stops the rest."""
+    chunks = max(1, min(os.cpu_count() or 1, MAX_WALKERS, len(commits) // MIN_CHUNK))
+    size = -(-len(commits) // chunks)
     errors: list[BaseException] = []
 
     def run(k: int) -> None:
         try:
-            _walk(root, ["--no-walk=unsorted", "--stdin", *spec], "\n".join(commits[k * size:(k + 1) * size]) + "\n",
-                  pending, k, claimed, lock)
+            _walk(root, ["--no-walk=unsorted", "--stdin"], spec, "\n".join(commits[k * size:(k + 1) * size]) + "\n",
+                  words, k + 1, claimed, lock, stop)
         except BaseException as e:  # re-raised below, on the caller's thread
             errors.append(e)
+            stop.set()
 
-    threads = [threading.Thread(target=run, args=(k,)) for k in range(chunks)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
+    threads = [threading.Thread(target=run, args=(k,), daemon=True) for k in range(chunks)]
+    try:
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        stop.set()  # an interrupt during join leaves no walk running
     if errors:
         raise errors[0]
-    return {w: change for w, (_, change) in claimed.items()}
 
 
-def _walk(root: Path, target: list[str], stdin: str | None, words: set[str], k: int,
-          claimed: dict[str, tuple[int, Change]], lock: threading.Lock) -> dict[str, Change]:
-    """One slice's walk: each of `words` dated to the newest commit here whose diff removed
-    a line holding it, recorded in `claimed` unless a newer slice (lower `k`) holds it. Stops
-    when every word is dated, here or newer. With one slice, `claimed` is the result."""
+def _walk(root: Path, revs: list[str], spec: list[str], stdin: str | None, words: set[str], k: int,
+          claimed: dict[str, tuple[int, Change]], lock: threading.Lock, stop: threading.Event) -> int:
+    """One slice's walk, numbered `k` (lower is newer): each of `words` dated to the newest
+    commit here whose diff removed a line holding it, recorded in `claimed` unless a newer
+    slice holds it. Stops when every word is dated here or newer, or at `stop`. Returns
+    the number of commits read."""
     pending = set(words)
     sha = date = ""
     in_hunk = skip = False
@@ -481,11 +505,12 @@ def _walk(root: Path, target: list[str], stdin: str | None, words: set[str], k: 
     # whole, and a key its edit dropped would never date. Measured cost: about 1% of the walk
     # on Tempo, 15% at the head of CPython's history.
     # closing() stops git as soon as every word resolves, or the loop raises
-    with closing(_stream(root, "log", *target[:target.index("--")], "--format=%x00%H %cs", "-p", "-M", "-U0",
-                         "--no-color", "--no-textconv", "--no-ext-diff", "--no-show-signature",
-                         *target[target.index("--"):], stdin=stdin)) as lines:
+    with closing(_stream(root, "log", *revs, "--format=%x00%H %cs", "-p", "-M", "-U0", "--no-color", "--no-textconv",
+                         "--no-ext-diff", "--no-show-signature", *spec, stdin=stdin)) as lines:
         for line in lines:
             if line.startswith("\0"):
+                if stop.is_set():
+                    break
                 sha, date = line[1:].split(" ", 1)
                 in_hunk = False
                 seen += 1
@@ -513,7 +538,7 @@ def _walk(root: Path, target: list[str], stdin: str | None, words: set[str], k: 
                     pending -= hits
                     if not pending:
                         break
-    return {w: c for w, (j, c) in claimed.items() if j == k}
+    return seen
 
 
 def path_changes(root: Path, rev: str | None = WORKTREE) -> list[tuple[str, Change]]:

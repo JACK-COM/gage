@@ -37,7 +37,9 @@ THIRD_PARTY_GLOBS = (
 RENDERED_DOC_GLOBS = tuple(f"**/man/**/*.{n}" for n in range(1, 10))
 # Documentation in a format Gage does not read (LaTeX, Texinfo, SGML): a repository that
 # once kept its docs so (CPython until 2007) deleted every name they held with the tree.
-PROSE_SOURCE_GLOBS = ("**/*.tex", "**/*.texi", "**/*.sgml")
+PROSE_SOURCE_GLOBS = ("**/*.tex", "**/*.texi", "**/*.sgml",
+                      # A backup or merge leftover copies another file, so deleting it removes nothing.
+                      "**/*.bak", "**/*.bak[-.]*", "**/*.orig", "**/*~")
 NOT_CODE_GLOBS: list[str] = DOC_GLOBS + list(THIRD_PARTY_GLOBS) + list(RENDERED_DOC_GLOBS) + list(PROSE_SOURCE_GLOBS)
 _RST_DIRS: dict[str, tuple[str, ...]] = {}    # Sphinx directory -> extra suffixes read as rst
 _OTHER_DIRS: dict[str, tuple[str, ...]] = {}  # Sphinx directory -> suffixes another parser reads

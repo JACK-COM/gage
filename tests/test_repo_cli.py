@@ -608,6 +608,14 @@ class RuntimeBuiltTest(TempRepo):
             cli.main(["audit", "--all", "--json", "--root", str(self.root)])
         self.assertIn("removed-name", [f["kind"] for f in json.loads(out.getvalue())["findings"]])
 
+    def test_deleting_a_backup_removes_no_name(self) -> None:
+        self.commit({"notes/a.md.bak-2026-08-06": "Uses `old_helper`.\n", "app/x.py": "x = 1\n", "docs/a.md": "ok\n"}, "one")
+        self.commit({"notes/a.md.bak-2026-08-06": None, "docs/a.md": "Call `old_helper()`.\n"}, "two")
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            cli.main(["audit", "--all", "--json", "--root", str(self.root)])
+        self.assertEqual([f["kind"] for f in json.loads(out.getvalue())["findings"]], ["unknown-name"])
+
     def test_deleting_a_latex_doc_tree_removes_no_name(self) -> None:
         self.commit({"Doc/api.tex": "\\funcdesc{old_helper}\n", "app/x.py": "x = 1\n", "docs/a.md": "ok\n"}, "one")
         self.commit({"Doc/api.tex": None, "docs/a.md": "Call `old_helper()`.\n"}, "two")
@@ -615,6 +623,22 @@ class RuntimeBuiltTest(TempRepo):
         with redirect_stdout(out), redirect_stderr(io.StringIO()):
             cli.main(["audit", "--all", "--json", "--unknown", "--root", str(self.root)])
         self.assertEqual([f["kind"] for f in json.loads(out.getvalue())["findings"]], ["unknown-name"])
+
+    def test_a_sliced_walk_dates_every_word_as_the_serial_walk_does(self) -> None:
+        words = [f"name_{i}" for i in range(12)]
+        for n in range(30):
+            live = [w for i, w in enumerate(words) if (n // (i + 1)) % 2 == 0]
+            self.commit({"app/x.py": "".join(f"{w} = 1\n" for w in live) + f"step = {n}\n"}, f"c{n}")
+        self.commit({"app/x.py": "step = 99\n"}, "last")
+        serial = repo.removals(self.root, words, [], None)
+        saved = (repo.SERIAL_FIRST, repo.MIN_CHUNK, repo.MAX_WALKERS)
+        try:
+            for first, chunk, walkers in ((1, 1, 8), (3, 2, 3), (5, 4, 16)):
+                repo.SERIAL_FIRST, repo.MIN_CHUNK, repo.MAX_WALKERS = first, chunk, walkers
+                self.assertEqual(repo.removals(self.root, words, [], None), serial, (first, chunk, walkers))
+        finally:
+            repo.SERIAL_FIRST, repo.MIN_CHUNK, repo.MAX_WALKERS = saved
+        self.assertEqual(set(serial), set(words))
 
     def test_joined_pieces_must_share_a_file(self) -> None:
         self.commit({"app/a.py": 'd = {"user": 1}\n', "app/b.py": 'e = {"count": 2}\n',
