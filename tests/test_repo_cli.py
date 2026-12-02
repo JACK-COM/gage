@@ -579,6 +579,23 @@ class RuntimeBuiltTest(TempRepo):
             cli.main(["audit", "--all", "--json", "--unknown", "--root", str(self.root)])
         self.assertEqual([f["text"] for f in json.loads(out.getvalue())["findings"]], ["Settings.timeout"])
 
+    def test_a_module_that_lives_only_as_a_file_name_is_live(self) -> None:
+        self.commit({"demo/sorting_animate.py": "print(1)\n", "build/list.txt": "sorting_animate\n",
+                     "docs/a.md": "ok\n"}, "one")
+        self.commit({"build/list.txt": "other\n", "docs/a.md": "Run `sorting_animate`.\n"}, "two")
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            cli.main(["audit", "--all", "--json", "--root", str(self.root)])
+        self.assertEqual(json.loads(out.getvalue())["findings"], [])
+
+    def test_deleting_a_latex_doc_tree_removes_no_name(self) -> None:
+        self.commit({"Doc/api.tex": "\\funcdesc{old_helper}\n", "app/x.py": "x = 1\n", "docs/a.md": "ok\n"}, "one")
+        self.commit({"Doc/api.tex": None, "docs/a.md": "Call `old_helper()`.\n"}, "two")
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            cli.main(["audit", "--all", "--json", "--unknown", "--root", str(self.root)])
+        self.assertEqual([f["kind"] for f in json.loads(out.getvalue())["findings"]], ["unknown-name"])
+
     def test_joined_pieces_must_share_a_file(self) -> None:
         self.commit({"app/a.py": 'd = {"user": 1}\n', "app/b.py": 'e = {"count": 2}\n',
                      "docs/a.md": "See `user_count`.\n"}, "one")

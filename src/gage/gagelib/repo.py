@@ -425,8 +425,10 @@ def removals(root: Path, words: Iterable[str], exclude: Iterable[str], rev: str 
     sha = date = ""
     in_hunk = skip = False
     diff_line = ""
+    # -M stays: without it a data file renamed and edited in one commit reads as deleted
+    # whole, and a key its edit dropped would never date. Measured cost: about 15% of the walk.
     # closing() stops git as soon as every word resolves, or the loop raises
-    with closing(_stream(root, "log", *start, "--format=%x00%H %cs", "-p", "--no-renames", "-U0", "--no-color", "--no-textconv",
+    with closing(_stream(root, "log", *start, "--format=%x00%H %cs", "-p", "-M", "-U0", "--no-color", "--no-textconv",
                          "--no-ext-diff", "--no-show-signature", *_pathspec(exclude, own=True))) as lines:
         for line in lines:
             if line.startswith("\0"):

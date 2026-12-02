@@ -17,7 +17,7 @@ def read(text: str, noisy: bool = False) -> list[tuple[int, str, bool, bool]]:
 class ExtractTest(unittest.TestCase):
     def test_roles_take_the_target_without_tilde_bang_title_or_call(self) -> None:
         got = read("See :class:`~acme.Client`, :meth:`Send <acme.Client.send>`, "
-                   ":func:`!acme.helper()` and :py:attr:`acme.Client.timeout`.\n")
+                   ":func:`!acme.helper()` and :py:attr:`acme.Client.timeout`.\n", noisy=True)
         self.assertEqual([t for _, t, _, _ in got],
                          ["acme.Client", "acme.Client.send", "acme.helper", "acme.Client.timeout"])
 
@@ -83,6 +83,18 @@ class ExtractTest(unittest.TestCase):
                 "Call ``dictfetchall()`` and ``MultiEmailField.clean()``, not ``acme.fetch_all``.\n")
         got = {m.text: m.local for m in mentions.extract("docs/api.rst", text)}
         self.assertEqual(got, {"dictfetchall()": True, "MultiEmailField.clean()": True, "acme.fetch_all": False})
+
+    def test_only_top_level_parameters_are_read_from_a_signature(self) -> None:
+        from gagelib import rst
+        self.assertEqual(rst._params("foo(a, b=f(x, y), c: Dict[str, int]=None, *args, **kw) -> X"),
+                         {"a", "b", "c", "args", "kw"})
+        self.assertEqual(rst._params("foo(a[, b[, c]])"), {"a", "b", "c"})
+
+    def test_an_unlinked_role_is_read_only_when_noisy(self) -> None:
+        text = "See :attr:`!the_answer` and :meth:`~!acme.old` beside :func:`acme.live`.\n"
+        self.assertEqual([t for _, t, _, _ in read(text)], ["acme.live"])
+        self.assertEqual([(t, loud) for _, t, loud, _ in read(text, noisy=True)],
+                         [("the_answer", True), ("acme.old", True), ("acme.live", False)])
 
     def test_a_directive_signatures_parameters_are_doc_local(self) -> None:
         text = ".. class:: FileResponse(open_file, *args, as_attachment=False, **kwargs)\n\n   Reads ``open_file``.\n"

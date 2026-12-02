@@ -35,10 +35,13 @@ THIRD_PARTY_GLOBS = (
 # Generated or rendered documentation that is not the repository's code either: a roff man
 # page (`django-admin.1`). Its history never dates drift.
 RENDERED_DOC_GLOBS = tuple(f"**/man/**/*.{n}" for n in range(1, 10))
-NOT_CODE_GLOBS: list[str] = DOC_GLOBS + list(THIRD_PARTY_GLOBS) + list(RENDERED_DOC_GLOBS)
+# Documentation in a format Gage does not read (LaTeX, Texinfo, SGML): a repository that
+# once kept its docs so (CPython until 2007) deleted every name they held with the tree.
+PROSE_SOURCE_GLOBS = ("**/*.tex", "**/*.texi", "**/*.sgml")
+NOT_CODE_GLOBS: list[str] = DOC_GLOBS + list(THIRD_PARTY_GLOBS) + list(RENDERED_DOC_GLOBS) + list(PROSE_SOURCE_GLOBS)
 _RST_DIRS: dict[str, tuple[str, ...]] = {}    # Sphinx directory -> extra suffixes read as rst
 _OTHER_DIRS: dict[str, tuple[str, ...]] = {}  # Sphinx directory -> suffixes another parser reads
-_EXCLUDES: dict[str, tuple[str, ...]] = {}    # Sphinx directory -> its `exclude_patterns`
+_EXCLUDE_RES: dict[str, tuple[re.Pattern[str], ...]] = {}  # Sphinx directory -> its `exclude_patterns`, compiled
 # Files a Sphinx directory holds under a source suffix that are never sources: a project's
 # `requirements.txt` or `LICENSE.txt` beside a root conf.py reading `.txt`.
 NOT_SOURCES = re.compile(r"(requirements|constraints|license|licence|copying|notice|authors|cmakelists|robots)"
@@ -54,14 +57,16 @@ def configure(rst: dict[str, tuple[str, ...]], other: dict[str, tuple[str, ...]]
     _RST_DIRS.update(rst)
     _OTHER_DIRS.clear()
     _OTHER_DIRS.update(other or {})
-    _EXCLUDES.clear()
-    _EXCLUDES.update(excludes or {})
+    _EXCLUDE_RES.clear()
+    for d, globs in (excludes or {}).items():
+        # Sphinx's Matcher adds a leading `**/` pattern's tail, so it matches at the top too.
+        _EXCLUDE_RES[d] = tuple(sphinx_pattern(g) for g in (*globs, *(g[3:] for g in globs if g.startswith("**/"))))
     # A superset: is_rst narrows which of these are read, but the code search leaves them all
     # out, so a name held only in a `requirements.txt` beside a `.txt` Sphinx tree reads as
     # never seen (shown only under --unknown).
     extra = [f"{d}/**/*{s}" if d else f"**/*{s}" for d, sufs in rst.items() for s in sufs]
     DOC_GLOBS[:] = [*_BASE_DOC_GLOBS, *extra]
-    NOT_CODE_GLOBS[:] = [*DOC_GLOBS, *THIRD_PARTY_GLOBS, *RENDERED_DOC_GLOBS, *confs]
+    NOT_CODE_GLOBS[:] = [*DOC_GLOBS, *THIRD_PARTY_GLOBS, *RENDERED_DOC_GLOBS, *PROSE_SOURCE_GLOBS, *confs]
 
 
 def _under_dir(path: str, d: str) -> bool:
@@ -76,25 +81,40 @@ def _nearest(path: str, dirs: dict[str, tuple[str, ...]]) -> str | None:
 
 def sphinx_pattern(pattern: str) -> re.Pattern[str]:
     """A Sphinx `exclude_patterns` glob as Sphinx reads it (`sphinx.util.matching`): `**`
-    crosses `/`, `*` and `?` do not, and a leading `**/` also matches at the top."""
-    out, i = "", 0
-    while i < len(pattern):
+    crosses `/`, `*`, `?` and a class do not, a `]` first in a class is literal, and a
+    leading `**/` also matches at the top (see `_excluded`)."""
+    out, i, n = "", 0, len(pattern)
+    while i < n:
         c = pattern[i]
-        if pattern.startswith("**", i):
-            out, i = out + ".*", i + 2
-            continue
+        i += 1
         if c == "*":
-            out += "[^/]*"
+            if i < n and pattern[i] == "*":
+                i += 1
+                out += ".*"
+            else:
+                out += "[^/]*"
         elif c == "?":
             out += "[^/]"
-        elif c == "[" and "]" in pattern[i + 1:]:
-            j = pattern.index("]", i + 1)
-            body = pattern[i + 1:j]
-            out += "[^" + re.escape(body[1:]) + "]" if body.startswith("!") else "[" + re.escape(body) + "]"
-            i = j
+        elif c == "[":
+            j = i
+            if j < n and pattern[j] == "!":
+                j += 1
+            if j < n and pattern[j] == "]":
+                j += 1
+            while j < n and pattern[j] != "]":
+                j += 1
+            if j >= n:
+                out += "\\["
+            else:
+                stuff = pattern[i:j].replace("\\", "\\\\")
+                i = j + 1
+                if stuff[0] == "!":
+                    stuff = "^/" + stuff[1:]
+                elif stuff[0] == "^":
+                    stuff = "\\" + stuff
+                out += f"[{stuff}]"
         else:
             out += re.escape(c)
-        i += 1
     return re.compile(out + r"\Z")
 
 
@@ -104,8 +124,7 @@ def _excluded(rel: str, d: str) -> bool:
     parts = rel.split("/")
     if "_build" in parts[:-1]:
         return True
-    pats = [sphinx_pattern(g.rstrip("/")) for g in _EXCLUDES.get(d, ())]
-    pats += [sphinx_pattern(g[3:].rstrip("/")) for g in _EXCLUDES.get(d, ()) if g.startswith("**/")]
+    pats = _EXCLUDE_RES.get(d, ())
     return any(p.match("/".join(parts[:i])) for p in pats for i in range(1, len(parts) + 1))
 
 
@@ -136,7 +155,8 @@ HISTORY_FILE = re.compile(rf"(changelog|releases|release[-_]?notes|deprecations?
 ROOT_HISTORY_FILE = re.compile(rf"(changes|history|news){_SUFFIX}", re.I)
 # A blog announces releases, so its posts name what each release removed.
 HISTORY_DIRS = frozenset({"changelog", "changelogs", "release-notes", "release_notes", "releasenotes",
-                          "releases", ".changeset", ".changesets", "blog"})
+                          "releases", ".changeset", ".changesets", "blog",
+                          "news.d", "whatsnew"})  # CPython's per-release fragments and What's New
 # The attributes a repository (or a user, through core.attributesFile) sets to override
 # the built-in rules: `gage-history` marks a history doc and `-gage-history` reads one the
 # rules would leave out; `gage-ignore` leaves a doc out and `-gage-ignore` reads a

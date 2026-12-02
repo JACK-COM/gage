@@ -44,7 +44,23 @@ def _params(signature: str) -> set[str]:
     """The parameter names a directive's own signature declares (`FileResponse(open_file,
     as_attachment=False)`): the doc names them, so citing one is not a claim about the code."""
     inner = signature[signature.find("(") + 1:signature.rfind(")")] if "(" in signature else ""
-    return {m.group(1) for part in inner.split(",") if (m := PARAM.match(part))}
+    # Sphinx's optional form `foo(a[, b[, c]])`: its brackets group no parameter.
+    inner = re.sub(r"\[\s*,", ",", inner)
+    parts, depth, quote, start = [], 0, "", 0
+    for k, ch in enumerate(inner):
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch in "\"'":
+            quote = ch
+        elif ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth = max(depth - 1, 0)  # an optional form's closing `]` has no opener left
+        elif ch == "," and depth == 0:
+            parts.append(inner[start:k])
+            start = k + 1
+    parts.append(inner[start:])
+    return {m.group(1) for part in parts if (m := PARAM.match(part))}
 
 
 def _indent(line: str) -> int:
@@ -170,8 +186,11 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
         for m in ROLE.finditer(work):
             if m.group(1) in PY_DOMAINS and m.group(2) in CODE_ROLES:
                 target = _target(m.group(3))
-                if target and classify(target):
-                    found.append((m.start(), target, False))
+                # `!` suppresses the link, and a style guide uses it for names that do not
+                # resolve (an illustration, another project, a removed API): judged as noisy.
+                unlinked = m.group(3).strip().lstrip("~").startswith("!")
+                if target and classify(target) and (noisy or not unlinked):
+                    found.append((m.start(), target, unlinked))
         work = ROLE.sub(_blank, work)
         for m in LITERAL.finditer(work):
             if classify(m.group(1)):

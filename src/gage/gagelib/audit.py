@@ -65,6 +65,17 @@ def read_docs(root: Path, docs: list[str], noisy: bool) -> tuple[list[mentions_m
     return found, unreadable, skipped
 
 
+def stems(tracked: list[str]) -> set[str]:
+    """The file stems and directory names of tracked files outside the docs."""
+    out: set[str] = set()
+    for t in tracked:
+        if not scope.is_doc(t):
+            parts = t.split("/")
+            out.update(parts[:-1])
+            out.add(parts[-1].split(".", 1)[0])
+    return out
+
+
 def gather(root: Path, tracked: list[str], found: list[mentions_mod.Mention],
            rev: str | None = repo.WORKTREE, history_for: list[mentions_mod.Mention] | None = None) -> Facts:
     """Everything `resolve` needs about these mentions, from the code at `rev` and its
@@ -72,6 +83,8 @@ def gather(root: Path, tracked: list[str], found: list[mentions_mod.Mention],
     when given (a check needs it for added lines alone), so its cost follows the drift."""
     want = resolve.words(found)
     present = repo.present(root, want, exclude=CODE_ONLY, rev=rev)
+    # A module can live only as a file or directory name (`turtledemo/sorting_animate.py`).
+    present |= want & stems(tracked)
     in_code = repo.present(root, resolve.path_texts(found), exclude=CODE_ONLY, whole_word=False, rev=rev)
     subject = found if history_for is None else history_for
     removed = repo.removals(root, resolve.words(subject) - present, exclude=OWN_CODE, rev=rev)

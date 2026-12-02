@@ -71,6 +71,13 @@ class ConfigureTest(unittest.TestCase):
             self.assertFalse(scope.is_rst(path), path)
         self.assertTrue(scope.is_rst("my_build/p.txt"))
 
+    def test_pattern_classes_translate_as_sphinx_does(self) -> None:
+        # Expected values from sphinx.util.matching 9.2.0.
+        for pat, path, hit in (("[a-c]/d", "b/d", True), ("[!a-z]*", "x", False), ("[!a-z]*", "-", True),
+                               ("[!a-z]*", "/", False), ("[]x]", "x", True), ("[]x]", "]", True),
+                               ("foo/", "foo", False), ("a/**/b", "a/x/b", True), ("*.txt", "d/x.txt", False)):
+            self.assertEqual(bool(scope.sphinx_pattern(pat).match(path)), hit, (pat, path))
+
     def test_exclude_patterns_match_as_sphinx_does(self) -> None:
         scope.configure({"docs": (".txt",)}, excludes={"docs": ("**/priv.txt", "*.tmp.txt", "old/**")})
         for path, read in (("docs/priv.txt", False), ("docs/a/priv.txt", False), ("docs/x.tmp.txt", False),
