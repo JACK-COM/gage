@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 from collections.abc import Generator, Iterable
+from contextlib import closing
 from functools import lru_cache
 from pathlib import Path
 
@@ -212,10 +213,9 @@ def present(root: Path, words: Iterable[str], exclude: Iterable[str], whole_word
     pending = set(words)
     found: set[str] = set()
     while pending:
-        flags = ["-I", "-h", "-o", "-F", "-f", "-"] + (["-w"] if whole_word else [])
-        out = _git(root, "grep", *flags, *_at(rev), *_pathspec(exclude), ok=(0, 1),
-                   stdin="\n".join(sorted(pending)) + "\n")
-        hits = set(out.decode("utf-8", "replace").split("\n")) & pending
+        hits: set[str] = set()
+        for batch in _batches(sorted(pending)):
+            hits |= _grep_any(root, batch, whole_word, rev, exclude) & pending
         if not hits:
             break
         found |= hits
@@ -223,31 +223,78 @@ def present(root: Path, words: Iterable[str], exclude: Iterable[str], whole_word
     return found
 
 
-CHUNK = 150  # words per pickaxe regex; keeps the alternation well inside regex limits
+PRESENT_BATCH_BYTES = 16_000
+"""Pattern text per `git grep` call. PCRE2 refuses a large compiled pattern: git 2.56
+took 31 KB of names and failed at 41 KB. Bounding by bytes also keeps the pattern, an
+argv element, inside Windows' 32,767-character command line."""
+
+
+def _batches(words: list[str]) -> Generator[list[str], None, None]:
+    batch: list[str] = []
+    size = 0
+    for w in words:
+        if batch and size + len(w) + 1 > PRESENT_BATCH_BYTES:
+            yield batch
+            batch, size = [], 0
+        batch.append(w)
+        size += len(w) + 1
+    if batch:
+        yield batch
+
+
+@lru_cache(maxsize=8)
+def _has_pcre(root: Path) -> bool:
+    """Whether this git was built with PCRE. git compiles the pattern before it looks for
+    files, so a pathspec matching nothing still fails on a build without it. Probe inside
+    `root`: a path outside the work tree, /dev/null included, fails 128 on every build.
+    Only git's own no-PCRE refusal means no; any other failure (a bare repository, an
+    unsafe directory) is left for the real search to report."""
+    try:
+        run = subprocess.run(_cmd(root, ("grep", "-q", "-P", "x", "--", ":(literal)gage-pcre-probe")),
+                             capture_output=True, env=clean_env(root))
+    except FileNotFoundError as e:
+        raise RepoError("git is not installed or not on PATH") from e
+    return b"Perl-compatible" not in run.stderr
+
+
+def _grep_any(root: Path, words: list[str], whole_word: bool, rev: str | None,
+              exclude: Iterable[str]) -> set[str]:
+    """Which of `words` `git grep -o` reports. git tries every `-F` pattern on every line
+    in turn, so a thousand names over a large repository ran for most of an hour; one
+    PCRE alternation runs in seconds. The lookarounds are `-w`'s own rule, and unlike
+    `-w` they let a failed alternative backtrack into a longer one at the same place."""
+    if _has_pcre(root):
+        body = "|".join(re.escape(w) for w in words)
+        pattern = f"(?<![A-Za-z0-9_])(?:{body})(?![A-Za-z0-9_])" if whole_word else f"(?:{body})"
+        args, stdin = ["-I", "-h", "-o", "-P", "-e", pattern], None
+    else:
+        args, stdin = ["-I", "-h", "-o", "-F", "-f", "-"] + (["-w"] if whole_word else []), "\n".join(words) + "\n"
+    out = _git(root, "grep", *args, *_at(rev), *_pathspec(exclude), ok=(0, 1), stdin=stdin)
+    return set(out.decode("utf-8", "replace").split("\n"))
+
+
 WORD = re.compile(r"[A-Za-z0-9_]+")
-
-
-def _ere(word: str) -> str:
-    """Escape for git's POSIX ERE; Python's re.escape emits escapes ERE leaves undefined."""
-    return re.sub(r"([.^$*+?()\[\]{}|\\])", r"\\\1", word)
 
 
 def removals(root: Path, words: Iterable[str], exclude: Iterable[str], rev: str | None = WORKTREE) -> dict[str, Change]:
     """For each word, the newest commit whose diff removed a line holding it, from code
     outside `exclude`. Called only for words the code no longer has, so that commit is
-    when the word left the code. A word absent from the result was never in the code."""
-    pending = sorted(set(words))
+    when the word left the code. A word absent from the result was never in the code.
+
+    One unfiltered pass over history, matched here. `git log -G` builds every diff anyway
+    and then runs its POSIX regex on each: one 200-word alternation took six minutes over
+    a history that streams whole in four seconds. Words are name segments, so a removed
+    line's identifier tokens are compared against them directly."""
+    pending = set(words)
     found: dict[str, Change] = {}
     start = _history_start(root, rev)
-    if start is None:
+    if start is None or not pending:
         return found
-    for i in range(0, len(pending), CHUNK):
-        chunk = set(pending[i:i + CHUNK])
-        alt = "|".join(_ere(w) for w in sorted(chunk))
-        sha = date = ""
-        in_hunk = False
-        lines = _stream(root, "log", *start, "--format=%x00%H %cs", "-p", "-U0", "--no-color", "--no-textconv",
-                        "--no-ext-diff", "--no-show-signature", "-G", f"({alt})", *_pathspec(exclude))
+    sha = date = ""
+    in_hunk = False
+    # closing() stops git as soon as every word resolves, or the loop raises
+    with closing(_stream(root, "log", *start, "--format=%x00%H %cs", "-p", "-U0", "--no-color", "--no-textconv",
+                         "--no-ext-diff", "--no-show-signature", *_pathspec(exclude))) as lines:
         for line in lines:
             if line.startswith("\0"):
                 sha, date = line[1:].split(" ", 1)
@@ -257,12 +304,11 @@ def removals(root: Path, words: Iterable[str], exclude: Iterable[str], rev: str 
             elif line.startswith("@@"):
                 in_hunk = True
             elif in_hunk and line.startswith("-"):
-                for w in set(WORD.findall(line)) & chunk:
+                for w in set(WORD.findall(line)) & pending:
                     found[w] = Change(sha, date)
-                    chunk.discard(w)
-                if not chunk:
+                    pending.discard(w)
+                if not pending:
                     break
-        lines.close()  # stops git now when the chunk resolved early, not at garbage collection
     return found
 
 

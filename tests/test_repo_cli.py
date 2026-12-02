@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import warnings
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
@@ -20,6 +21,11 @@ from gagelib import cli, fixture, repo  # noqa: E402
 
 def git(root: Path, *args: str) -> None:
     fixture._git(root, *args)
+
+
+def git_out(root: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
+                          env=repo.clean_env(root), check=True).stdout.strip()
 
 
 class TempRepo(unittest.TestCase):
@@ -53,6 +59,36 @@ class RepoTest(TempRepo):
         self.commit({"a.py": "\n"})
         self.assertEqual(set(repo.removals(self.root, words, exclude=())), set(words))
 
+    def test_newest_removal_wins_and_never_present_is_absent(self) -> None:
+        self.commit({"a.py": "twice = 1\n"}, "add")
+        self.commit({"a.py": "\n"}, "first removal")
+        self.commit({"a.py": "twice = 2\n"}, "back")
+        self.commit({"a.py": "\n"}, "second removal")
+        newest = git_out(self.root, "rev-parse", "HEAD")
+        found = repo.removals(self.root, {"twice", "never_here"}, exclude=())
+        self.assertEqual(found["twice"].sha, newest)
+        self.assertNotIn("never_here", found)
+
+    def test_removals_stop_early_and_reap_git(self) -> None:
+        self.commit({"a.py": "old_a = 1\n", "b.py": "old_b = 1\n"})
+        self.commit({"a.py": "\n", "b.py": "\n"})
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", ResourceWarning)
+            found = repo.removals(self.root, {"old_a", "old_b"}, exclude=())
+        self.assertEqual(set(found), {"old_a", "old_b"})
+
+    def test_no_words_runs_no_git(self) -> None:
+        self.commit({"a.py": "x = 1\n"})
+        with mock.patch.object(repo, "_stream") as stream:
+            self.assertEqual(repo.removals(self.root, set(), exclude=()), {})
+        stream.assert_not_called()
+
+    def test_long_names_stay_inside_the_pattern_limit(self) -> None:
+        """PCRE2 refused 41 KB of names in one pattern; batches must split by size."""
+        words = {f"{'n' * 36}_{i:04d}" for i in range(1500)}
+        self.commit({"a.py": next(iter(sorted(words))) + "\n"})
+        self.assertEqual(repo.present(self.root, words, exclude=()), {next(iter(sorted(words)))})
+
     def test_non_ascii_rename_arrives_verbatim(self) -> None:
         self.commit({"café.py": "x = 1\n"})
         git(self.root, "mv", "café.py", "cafe2.py")
@@ -63,6 +99,31 @@ class RepoTest(TempRepo):
     def test_overlapping_patterns_are_all_found(self) -> None:
         self.commit({"a.py": "a_b_c = 1\n"})
         self.assertEqual(repo.present(self.root, {"a_", "a_b_"}, exclude=(), whole_word=False), {"a_", "a_b_"})
+
+    def test_pcre_probe_sees_a_working_pcre(self) -> None:
+        """Where `git grep -P` finds a committed match, the probe must say PCRE is there."""
+        self.commit({"a.py": "x = 1\n"})
+        if subprocess.run(["git", "-C", str(self.root), "grep", "-q", "-P", "x"],
+                          env=repo.clean_env(self.root)).returncode != 0:
+            self.skipTest("this git has no PCRE")
+        self.assertTrue(repo._has_pcre(self.root))
+
+    def test_present_agrees_with_and_without_pcre(self) -> None:
+        """One PCRE alternation must answer exactly as git's per-pattern -F -w search."""
+        self.commit({"a.py": "get_user(x)\nuser_id = 1\nfoo.bar_baz\n# $weird.name otherXname\n"})
+        words = {"get_user", "user", "user_id", "bar_baz", "bar", "baz", "missing", "get", "weird.name",
+                 "other.name", "a_b"}
+        if not repo._has_pcre(self.root):
+            self.skipTest("this git has no PCRE")
+        for whole_word, want in ((True, {"get_user", "user_id", "bar_baz", "weird.name"}),
+                                 (False, {"get_user", "user", "user_id", "bar_baz", "bar", "baz", "get",
+                                          "weird.name"})):
+            with mock.patch.object(repo, "PRESENT_BATCH_BYTES", 12):
+                pcre = repo.present(self.root, words, exclude=(), whole_word=whole_word)
+                with mock.patch.object(repo, "_has_pcre", return_value=False):
+                    plain = repo.present(self.root, words, exclude=(), whole_word=whole_word)
+            self.assertEqual(pcre, plain)
+            self.assertEqual(pcre, want)
 
 
 class HookEnvTest(unittest.TestCase):
