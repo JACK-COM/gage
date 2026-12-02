@@ -66,6 +66,18 @@ class RepoTest(TempRepo):
         self.commit({"lib/x.js": "\n", "own.py": "\n"})
         self.assertEqual(set(repo.removals(self.root, {"vendored_name", "own_name"}, exclude=())), {"own_name"})
 
+    def test_a_data_file_deleted_whole_removes_no_name(self) -> None:
+        self.commit({"state/run.json": '{"work_shape": "skeletal_build"}\n', "conf.yaml": "kept_key: 1\ndropped_key: 2\n",
+                     "old.py": "def old_func():\n    pass\n", "notes.TXT": "txt_word\n",
+                     "sub/CMakeLists.txt": "add_library(cmake_target)\n",
+                     "pair.json": '{"shared_w": 1}\n', "z.py": "shared_w = 1\nother = 2\n"})
+        self.commit({"state/run.json": None, "conf.yaml": "kept_key: 1\n", "old.py": None, "notes.TXT": None,
+                     "sub/CMakeLists.txt": None, "pair.json": None, "z.py": "other = 2\n"})
+        words = {"skeletal_build", "dropped_key", "old_func", "txt_word", "cmake_target", "shared_w"}
+        # a code edit in the same commit as a data deletion still dates the name
+        self.assertEqual(set(repo.removals(self.root, words, exclude=())),
+                         {"dropped_key", "old_func", "cmake_target", "shared_w"})
+
     def test_newest_removal_wins_and_never_present_is_absent(self) -> None:
         self.commit({"a.py": "twice = 1\n"}, "add")
         self.commit({"a.py": "\n"}, "first removal")

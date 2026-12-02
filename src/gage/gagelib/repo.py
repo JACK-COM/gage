@@ -325,6 +325,14 @@ def _grep_any(root: Path, words: list[str], whole_word: bool, rev: str | None,
 WORD = re.compile(r"[A-Za-z0-9_]+")
 
 
+# Files whose deletion takes no name out of the code: a working file or a fixture of data
+# deleted whole. A name edited out of one that stays (a config key dropped) still counts.
+# A data file renamed and edited (git's rename detection) still counts, since it may be a
+# key dropped; git cannot tell that from a deletion beside a lookalike new file.
+DATA_FILES = (".json", ".jsonl", ".ndjson", ".yaml", ".yml", ".toml", ".csv", ".tsv", ".txt")
+CODE_DATA_NAMES = ("/cmakelists.txt",)  # data by extension, code by name
+
+
 def removals(root: Path, words: Iterable[str], exclude: Iterable[str], rev: str | None = WORKTREE) -> dict[str, Change]:
     """For each word, the newest commit whose diff removed a line holding it, from code
     outside `exclude` and the files .gitattributes marks vendored or generated. Called
@@ -334,26 +342,35 @@ def removals(root: Path, words: Iterable[str], exclude: Iterable[str], rev: str 
     One unfiltered pass over history, matched here. `git log -G` builds every diff anyway
     and then runs its POSIX regex on each: one 200-word alternation took six minutes over
     a history that streams whole in four seconds. Words are name segments, so a removed
-    line's identifier tokens are compared against them directly."""
+    line's identifier tokens are compared against them directly.
+
+    A data file deleted whole (DATA_FILES) removes no name: docs often define vocabulary
+    that only working files used, and deleting those files leaves the vocabulary standing."""
     pending = set(words)
     found: dict[str, Change] = {}
     start = _history_start(root, rev)
     if start is None or not pending:
         return found
     sha = date = ""
-    in_hunk = False
+    in_hunk = skip = False
+    diff_line = ""
     # closing() stops git as soon as every word resolves, or the loop raises
-    with closing(_stream(root, "log", *start, "--format=%x00%H %cs", "-p", "-U0", "--no-color", "--no-textconv",
+    with closing(_stream(root, "log", *start, "--format=%x00%H %cs", "-p", "-M", "-U0", "--no-color", "--no-textconv",
                          "--no-ext-diff", "--no-show-signature", *_pathspec(exclude, own=True))) as lines:
         for line in lines:
             if line.startswith("\0"):
                 sha, date = line[1:].split(" ", 1)
                 in_hunk = False
             elif line.startswith("diff --git"):
-                in_hunk = False
+                in_hunk = skip = False
+                diff_line = line
+            elif not in_hunk and line.startswith("deleted file mode"):
+                # the b/ path ends the header line; a deleted file's a/ and b/ are the same
+                path = diff_line.removesuffix('"').lower()
+                skip = path.endswith(DATA_FILES) and not path.endswith(CODE_DATA_NAMES)
             elif line.startswith("@@"):
                 in_hunk = True
-            elif in_hunk and line.startswith("-"):
+            elif in_hunk and not skip and line.startswith("-"):
                 for w in set(WORD.findall(line)) & pending:
                     found[w] = Change(sha, date)
                     pending.discard(w)
