@@ -207,8 +207,10 @@ def placed(m: Mention, files: Iterable[str]) -> bool:
 
 
 def bare_path(m: Mention) -> str:
-    """The repository-relative path a path mention names, without a trailing slash."""
-    return _candidates(m)[0].rstrip("/")
+    """The repository-relative path a path mention names, without a trailing slash: its
+    text, or for a path that climbs (`../key.json`), the path from its doc's directory."""
+    raw, beside = _candidates(m)
+    return (beside if raw.startswith("../") else raw).rstrip("/")
 
 
 def path_live(m: Mention, files: set[str], dirs: set[str], in_code: set[str]) -> bool:
@@ -242,8 +244,8 @@ def resolve(mentions: list[Mention], facts: Facts) -> list[Finding]:
                 # A bare name (`values.yaml`, `chart/`) matching only a path deep in the
                 # tree may mean another system's of that name; only a person can tell.
                 out.append(Finding(m, "ambiguous-path", m.text, hits[0][1]))
-            elif ("/" in cands[0].rstrip("/") and posixpath.dirname(cands[0].rstrip("/")) in dirs
-                  and cands[0].rstrip("/") not in facts.ignored):
+            elif ("/" in (here := bare_path(m)) and posixpath.dirname(here) in dirs
+                  and here not in facts.ignored):
                 # Never in history, but its directory is here: the classic broken link.
                 out.append(Finding(m, "unknown-in-tree", m.text))
             else:

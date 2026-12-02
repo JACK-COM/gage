@@ -9,8 +9,10 @@ and a pre-commit `gage check --staged` must read that index, not the stale real 
 from __future__ import annotations
 
 import os
+import posixpath
 import re
 import subprocess
+import threading
 import sys
 from collections.abc import Generator, Iterable
 from contextlib import closing
@@ -64,13 +66,20 @@ def _git(root: Path | None, *args: str, ok: tuple[int, ...] = (0,), stdin: str |
     return run.stdout
 
 
-def _stream(root: Path, *args: str) -> Generator[str, None, None]:
-    """Lines of a long git output, read as they come instead of buffered whole."""
+def _stream(root: Path, *args: str, stdin: str | None = None) -> Generator[str, None, None]:
+    """Lines of a long git output, read as they come instead of buffered whole. `stdin` is
+    written whole first, which suits a command that reads all of it before writing
+    (`git log --stdin`)."""
     try:
         proc = subprocess.Popen(_cmd(root, args), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
                                 env=clean_env(root))
     except FileNotFoundError as e:
         raise RepoError("git is not installed or not on PATH") from e
+    if stdin is not None:
+        assert proc.stdin is not None
+        proc.stdin.write(stdin.encode())
+        proc.stdin.close()
     assert proc.stdout is not None
     try:
         for raw in proc.stdout:
@@ -192,7 +201,9 @@ def attributes(root: Path, paths: Iterable[str], names: tuple[str, ...],
 def ignored(root: Path, paths: Iterable[str]) -> set[str]:
     """Which of `paths` the work tree's .gitignore files exclude: data a repository keeps
     out of git on purpose, so a doc naming it is not a broken link."""
-    paths = [p for p in dict.fromkeys(paths) if p and "\0" not in p and "\n" not in p]
+    # git refuses the whole call over one path outside the repository (`../x`, `/etc/x`).
+    paths = [p for p in dict.fromkeys(paths) if p and "\0" not in p and "\n" not in p
+             and not p.startswith("/") and not posixpath.normpath(p).startswith("..")]
     if not paths:
         return set()
     out = _git(root, "check-ignore", "-z", "--stdin", ok=(0, 1), stdin="\0".join(paths) + "\0")
@@ -404,6 +415,12 @@ DATA_FILES = (".json", ".jsonl", ".ndjson", ".yaml", ".yml", ".toml", ".csv", ".
 CODE_DATA_NAMES = ("/cmakelists.txt",)  # data by extension, code by name
 
 
+# The removal walk splits a long history across this many git processes at most, never
+# into slices under MIN_CHUNK commits, where a process's start-up outweighs its share.
+MAX_WALKERS = 8
+MIN_CHUNK = 2000
+
+
 def removals(root: Path, words: Iterable[str], exclude: Iterable[str], rev: str | None = WORKTREE) -> dict[str, Change]:
     """For each word, the newest commit whose diff removed a line holding it, from code
     outside `exclude` and the files .gitattributes marks vendored or generated. Called
@@ -418,23 +435,65 @@ def removals(root: Path, words: Iterable[str], exclude: Iterable[str], rev: str 
     A data file deleted whole (DATA_FILES) removes no name: docs often define vocabulary
     that only working files used, and deleting those files leaves the vocabulary standing."""
     pending = set(words)
-    found: dict[str, Change] = {}
     start = _history_start(root, rev)
     if start is None or not pending:
-        return found
+        return {}
+    spec = _pathspec(exclude, own=True)
+    commits = _git(root, "rev-list", *start, *spec).decode().split()
+    chunks = min(os.cpu_count() or 1, MAX_WALKERS, len(commits) // MIN_CHUNK)
+    if chunks < 2:
+        return _walk(root, [*start, *spec], None, pending, 0, {}, threading.Lock())
+    # Contiguous slices of git's own order, newest first: a word's answer is the newest
+    # slice that removed it, so the result is the serial walk's, at about 1/N the wall time.
+    size = -(-len(commits) // chunks)
+    claimed: dict[str, tuple[int, Change]] = {}
+    lock = threading.Lock()
+    errors: list[BaseException] = []
+
+    def run(k: int) -> None:
+        try:
+            _walk(root, ["--no-walk=unsorted", "--stdin", *spec], "\n".join(commits[k * size:(k + 1) * size]) + "\n",
+                  pending, k, claimed, lock)
+        except BaseException as e:  # re-raised below, on the caller's thread
+            errors.append(e)
+
+    threads = [threading.Thread(target=run, args=(k,)) for k in range(chunks)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    if errors:
+        raise errors[0]
+    return {w: change for w, (_, change) in claimed.items()}
+
+
+def _walk(root: Path, target: list[str], stdin: str | None, words: set[str], k: int,
+          claimed: dict[str, tuple[int, Change]], lock: threading.Lock) -> dict[str, Change]:
+    """One slice's walk: each of `words` dated to the newest commit here whose diff removed
+    a line holding it, recorded in `claimed` unless a newer slice (lower `k`) holds it. Stops
+    when every word is dated, here or newer. With one slice, `claimed` is the result."""
+    pending = set(words)
     sha = date = ""
     in_hunk = skip = False
     diff_line = ""
+    seen = 0
     # -M stays: without it a data file renamed and edited in one commit reads as deleted
     # whole, and a key its edit dropped would never date. Measured cost: about 1% of the walk
     # on Tempo, 15% at the head of CPython's history.
     # closing() stops git as soon as every word resolves, or the loop raises
-    with closing(_stream(root, "log", *start, "--format=%x00%H %cs", "-p", "-M", "-U0", "--no-color", "--no-textconv",
-                         "--no-ext-diff", "--no-show-signature", *_pathspec(exclude, own=True))) as lines:
+    with closing(_stream(root, "log", *target[:target.index("--")], "--format=%x00%H %cs", "-p", "-M", "-U0",
+                         "--no-color", "--no-textconv", "--no-ext-diff", "--no-show-signature",
+                         *target[target.index("--"):], stdin=stdin)) as lines:
         for line in lines:
             if line.startswith("\0"):
                 sha, date = line[1:].split(" ", 1)
                 in_hunk = False
+                seen += 1
+                if seen % 256 == 0:
+                    with lock:
+                        pending = {w for w in pending if claimed.get(w, (k + 1,))[0] > k}
+                    if not pending:
+                        break
             elif line.startswith("diff --git"):
                 in_hunk = skip = False
                 diff_line = line
@@ -445,12 +504,16 @@ def removals(root: Path, words: Iterable[str], exclude: Iterable[str], rev: str 
             elif line.startswith("@@"):
                 in_hunk = True
             elif in_hunk and not skip and line.startswith("-"):
-                for w in set(WORD.findall(line)) & pending:
-                    found[w] = Change(sha, date)
-                    pending.discard(w)
-                if not pending:
-                    break
-    return found
+                hits = set(WORD.findall(line)) & pending
+                if hits:
+                    with lock:
+                        for w in hits:
+                            if claimed.get(w, (k + 1,))[0] > k:
+                                claimed[w] = (k, Change(sha, date))
+                    pending -= hits
+                    if not pending:
+                        break
+    return {w: c for w, (j, c) in claimed.items() if j == k}
 
 
 def path_changes(root: Path, rev: str | None = WORKTREE) -> list[tuple[str, Change]]:

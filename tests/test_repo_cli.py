@@ -588,6 +588,18 @@ class RuntimeBuiltTest(TempRepo):
             cli.main(["audit", "--all", "--json", "--root", str(self.root)])
         self.assertEqual(json.loads(out.getvalue())["findings"], [])
 
+    def test_a_path_climbing_out_of_its_docs_directory_resolves_beside_it(self) -> None:
+        (self.root / ".gitignore").write_text("*-key.json\n")
+        self.commit({".gitignore": "*-key.json\n",
+                     "notes/run/a.md": "Reads `../run-key.json`, `../missing.md` and `../../../x.json`.\n"}, "one")
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            code = cli.main(["audit", "--all", "--json", "--root", str(self.root)])
+        self.assertEqual(code, 0)
+        self.assertEqual({f["text"]: f["kind"] for f in json.loads(out.getvalue())["findings"]},
+                         {"../run-key.json": "unknown-path", "../missing.md": "unknown-in-tree",
+                          "../../../x.json": "unknown-path"})
+
     def test_a_called_name_is_never_live_by_a_file_name(self) -> None:
         self.commit({"lib/api.py": "def test():\n    pass\n", "lib/test/data.py": "x = 1\n", "docs/a.md": "ok\n"}, "one")
         self.commit({"lib/api.py": "x = 2\n", "docs/a.md": "Run `test()`; see `lib.test`.\n"}, "two")
