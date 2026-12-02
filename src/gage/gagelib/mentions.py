@@ -35,6 +35,18 @@ LINE_SUFFIX = re.compile(r":\d+(?::\d+)?$")
 # A product name spelled as a file (`Node.js`, `Vue.js`): a capitalised stem before a
 # script extension, which a repository path almost never has.
 PRODUCT = re.compile(r"^[A-Z][A-Za-z0-9]*\.(?:js|ts)$")
+# A removal note cites the removed name on purpose ("`X` is removed", "Renames `X`"). Names
+# in a clause holding a removal word, up to a phrase naming the successor ("in favor of
+# `Y`", "use `Y`"), are marked `noted`. A mark only demotes drift to a finding a person
+# checks; it never hides one, and a live name yields no finding either way, so a loose
+# match costs a warning where a block was due, never silence. "Deprecated" is not a removal
+# word: a deprecated name still exists, so a doc calling a removed one deprecated drifted.
+REMOVAL = re.compile(r"\b(?:removed|removes|deleted|deletes|dropped|drops|retired|renamed|renames|replaced|replaces"
+                     r"|superseded|no longer (?:exists?|supported|available))\b", re.I)
+SUCCESSOR = re.compile(r"\bin favou?r of\b|\breplaced (?:by|with)\b|\bto\b|\buse\b|->|\u2192", re.I)
+# Clauses end at ; ! ? | and at a full stop that is not inside a version number (2.0).
+CLAUSE = re.compile(r"(?:[^;.!?|]|(?<=\d)\.(?=\d))+")
+LINKS = re.compile(r"\]\([^()]*\)|https?://\S+")  # `[^()]` keeps a run of unclosed `](` linear
 # Prose tokens worth judging under --noisy: dotted, snake_case or camelCase only.
 NOISY = re.compile(rf"(?<![\w`/.-])({IDENT}(?:(?:\.|::){IDENT})+|[a-z0-9]+_[a-z0-9_]+|[a-z]+[A-Z][A-Za-z0-9]*)(?:\(\))?(?![\w`/-])")
 
@@ -46,6 +58,7 @@ class Mention:
     text: str         # the span as written, without backticks or a :line suffix
     kind: str         # "name" or "path"
     noisy: bool = False
+    noted: bool = False  # in a removal note: drift here is cited on purpose, so a person checks it
 
     @property
     def segments(self) -> tuple[str, ...]:
@@ -86,6 +99,20 @@ def classify(span: str) -> str | None:
     return None
 
 
+def _noted(line: str) -> list[tuple[int, int]]:
+    """Character ranges of `line` whose names sit in a removal note; see REMOVAL. Code spans
+    and link targets are blanked first, so `remove_user` or a URL never reads as a removal
+    word, and blanking keeps every offset."""
+    prose = LINKS.sub(lambda m: " " * len(m.group(0)), SPAN.sub(lambda m: " " * len(m.group(0)), line))
+    out = []
+    for clause in CLAUSE.finditer(prose):
+        removal = REMOVAL.search(prose, clause.start(), clause.end())
+        if removal:
+            successor = SUCCESSOR.search(prose, removal.start(), clause.end())
+            out.append((clause.start(), successor.end() if successor else clause.end()))
+    return out
+
+
 def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
     """Mentions in a markdown document, skipping fenced code blocks: a fence holds
     examples, and an example may name a thing that only exists in the example. Fences
@@ -107,12 +134,14 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
                 continue
         if fence:
             continue
+        noted = _noted(line) if REMOVAL.search(line) else []
         for span in SPAN.finditer(line):
             kind = classify(span.group(2))
             if kind:
-                out.append(Mention(doc, n, LINE_SUFFIX.sub("", span.group(2).strip()), kind))
+                out.append(Mention(doc, n, LINE_SUFFIX.sub("", span.group(2).strip()), kind,
+                                   noted=any(a <= span.start() < b for a, b in noted)))
         if noisy:
-            prose = SPAN.sub(" ", re.sub(r"\]\([^)]*\)|https?://\S+", " ", line))
+            prose = SPAN.sub(" ", LINKS.sub(" ", line))
             for tok in NOISY.finditer(prose):
                 if code_shaped(tok.group(0)):
                     out.append(Mention(doc, n, tok.group(0), "name", noisy=True))

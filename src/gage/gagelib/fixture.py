@@ -21,6 +21,7 @@ DOCS = {
         "Accounts come from `connectAccount`, and settings from `app.json`.\n"
         "Run `npm install`, set `true`, export `GITHUB_TOKEN`, see `https://example.com/a.py`.\n"
         "Defaults live in `config/app.yml` and `config/missing.yml`; sources in `src/`.\n"
+        "Tasks were in `tasks.toml`; chart settings go in `values.yaml`.\n"
     ),
     "docs/guide.md": (
         "# Guide\n\n"
@@ -38,8 +39,15 @@ DOCS = {
     ),
     "i18n/fr/guide.md": "Utilisez `RetryPolicy.max_retries` avant de redemarrer.\n",
     # History documents cite removed code on purpose; read only with --history.
-    "CHANGELOG.md": "# Changelog\n\n- Renames `connectAccount`.\n",
-    "docs/release-notes/v2.md": "# v2\n\nDrops `get_user`.\n",
+    "CHANGELOG.md": "# Changelog\n\n- Speeds up `connectAccount`.\n",
+    "docs/release-notes/v2.md": "# v2\n\nFaster `get_user`.\n",
+    # A removal note cites the removed name on purpose, so its drift is only checked by
+    # hand; the successor it points to is judged as usual (`retry_cap` was never in the
+    # code), and so is the next line.
+    "docs/upgrade.md": (
+        "`RetryPolicy.max_retries` is removed in favor of `RetryPolicy.retry_cap`.\n"
+        "Accounts still come from `connectAccount`.\n"
+    ),
 }
 
 BEFORE = {
@@ -61,6 +69,10 @@ BEFORE = {
     # `zlib_window` leaves the own code but the vendored library still ships it, so it
     # stays live: presence counts bundled code even though history does not.
     "src/compress.py": "zlib_window = 15\n",
+    # A bare file name: `tasks.toml` sat at the root, where the README's words place it,
+    # so it drifted; `values.yaml` only ever sat deep in the tree, so a person decides.
+    "tasks.toml": "nightly = true\n",
+    "deploy/chart/values.yaml": "replicas: 1\n",
     "third_party/zlib/inflate.go": "zlib_window = 15\n",
 }
 
@@ -73,7 +85,7 @@ AFTER = {
     "src/users.py": "def get_name(user):\n    return user\n",
 }
 DELETED = ("src/legacy_upload.py", "reports/weekly.py", "third_party/zlib/deflate.go", "gen/schema.go",
-           "src/compress.py")
+           "src/compress.py", "tasks.toml", "deploy/chart/values.yaml")
 RENAMED = {"src/old_name.py": "src/new_name.py"}
 
 EXPECTED_DRIFT = {
@@ -84,13 +96,18 @@ EXPECTED_DRIFT = {
     ("docs/guide.md", "get_user"),
     ("docs/guide.md", "reports/"),
     ("i18n/fr/guide.md", "RetryPolicy.max_retries"),
+    ("README.md", "tasks.toml"),
+    ("docs/upgrade.md", "connectAccount"),
 }
 EXPECTED_UNKNOWN = {
     ("README.md", "config/missing.yml"),
     ("docs/guide.md", "before_job_start"),
     ("docs/guide.md", "zlib_level"),
     ("docs/guide.md", "gen_field"),
+    ("docs/upgrade.md", "RetryPolicy.retry_cap"),
 }
+EXPECTED_AMBIGUOUS = {("README.md", "values.yaml")}
+EXPECTED_NOTED = {("docs/upgrade.md", "RetryPolicy.max_retries")}
 EXPECTED_HISTORY_DRIFT = {
     ("CHANGELOG.md", "connectAccount"),
     ("docs/release-notes/v2.md", "get_user"),
@@ -111,8 +128,11 @@ STAGED = {
     # A vendor bump drops `zlib_window`, which a doc cites; only own code makes drift,
     # so it must not block.
     "third_party/zlib/inflate.go": "\n",
-    # The changelog line recording the removal must not block it.
-    "CHANGELOG.md": DOCS["CHANGELOG.md"] + "- Removes `RetryPolicy.backoff()`.\n",
+    # A changelog line citing the removed name must not block it: history docs are out of
+    # scope. It avoids a removal word so that scope, not the removal-note rule, is tested.
+    "CHANGELOG.md": DOCS["CHANGELOG.md"] + "- Speeds up `RetryPolicy.backoff()`.\n",
+    # Nor may the removal note an ordinary doc gains alongside it; it only warns.
+    "docs/upgrade.md": DOCS["docs/upgrade.md"] + "`RetryPolicy.backoff()` is removed; use `wait_for()`.\n",
 }
 STAGED_BEFORE = {"src/jobs.py": "job_send = 1\n", "docs/jobs.md": "Jobs run through `job_send`.\n"}
 EXPECTED_CHECK = {
@@ -120,6 +140,7 @@ EXPECTED_CHECK = {
     ("docs/new.md", "connectAccount", "cites-drift"),
     ("docs/new.md", "brand_new_typo", "added-unknown"),
     ("docs/jobs.md", "job_send", "removed-maybe-built"),
+    ("docs/upgrade.md", "RetryPolicy.backoff()", "removed-noted"),
 }
 
 

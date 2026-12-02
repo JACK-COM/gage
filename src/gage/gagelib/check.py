@@ -6,7 +6,9 @@ A finding blocks when the change itself took the thing away (present at `base`, 
 `head`), or when a doc line the change adds cites something already drifted. Drift that
 was already there at `base` is the audit's business, so `base` is the ratchet and no
 baseline file is kept. A doc line the change adds that names something never in the
-repository warns: it is a typo or another system's name, and only a person can tell."""
+repository warns: it is a typo or another system's name, and only a person can tell. So do
+a removal the doc line itself notes ("`X` is removed"), and a deletion a bare name such as
+`values.yaml` may or may not mean."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -18,7 +20,8 @@ from . import audit, mentions as mentions_mod, repo, resolve, scope
 @dataclass(frozen=True)
 class Flag:
     finding: resolve.Finding
-    reason: str      # "removed-here", "cites-drift", "removed-maybe-built" or "added-unknown"
+    reason: str      # "removed-here", "cites-drift", "removed-maybe-built", "removed-noted", "removed-unplaced",
+                     # "ambiguous-path" or "added-unknown"
 
     @property
     def blocking(self) -> bool:
@@ -35,9 +38,11 @@ class CheckResult:
     history_left_out: list[str]
 
 
-def _introduced(findings: list[resolve.Finding], present_head: set[str], root: Path, base: str) -> set[resolve.Finding]:
-    """Findings for which the code at `base` still had a name segment, or the path, that
-    is missing at the head of the change: this change took it away."""
+def _introduced(findings: list[resolve.Finding], present_head: set[str], root: Path,
+                base: str) -> tuple[set[resolve.Finding], set[resolve.Finding]]:
+    """(taken, unplaced): findings for which the code at `base` still had a name segment,
+    or the path, that is missing at the head of the change, so this change took it away;
+    and of those paths, the bare names that matched only a path deep in the tree."""
     gone = {f: [s for s in f.mention.segments if s not in present_head]
             for f in findings if f.mention.kind == "name"}
     paths = [f.mention for f in findings if f.mention.kind == "path"]
@@ -45,10 +50,15 @@ def _introduced(findings: list[resolve.Finding], present_head: set[str], root: P
     present = repo.present(root, {s for segs in gone.values() for s in segs}, exclude=audit.OWN_CODE, rev=base,
                            own=True)
     in_code = repo.present(root, resolve.path_texts(paths), exclude=audit.CODE_ONLY, whole_word=False, rev=base)
-    dead_at_base = set(resolve.dead_paths(paths, repo.tracked(root, base), in_code))
-    return {f for f in findings
-            if (f.mention.kind == "name" and any(s in present for s in gone[f]))
-            or (f.mention.kind == "path" and f.mention not in dead_at_base)}
+    base_files = repo.tracked(root, base)
+    dead_at_base = set(resolve.dead_paths(paths, base_files, in_code))
+    taken = {f for f in findings
+             if (f.mention.kind == "name" and any(s in present for s in gone[f]))
+             or (f.mention.kind == "path" and f.mention not in dead_at_base)}
+    # A path history already places stays certain drift, whatever else shares its name.
+    unplaced = {f for f in taken if f.mention.kind == "path" and f.kind != "removed-path"
+                and not resolve.placed(f.mention, base_files)}
+    return taken, unplaced
 
 
 def _maybe_built(findings: set[resolve.Finding], root: Path, head: str) -> set[resolve.Finding]:
@@ -78,15 +88,21 @@ def run(root: Path, base: str, head: str, sel: scope.Scope) -> CheckResult:
     on_added_lines = [m for m in found if m.line in added.get(m.doc, set())]
     facts = audit.gather(root, tracked, found, rev=head, history_for=on_added_lines)
     findings = resolve.resolve(found, facts)
-    introduced = _introduced(findings, facts.present, root, base)
+    introduced, unplaced = _introduced(findings, facts.present, root, base)
     built = _maybe_built(introduced, root, head)
     flags = []
     for f in findings:
         on_added = f.mention.line in added.get(f.mention.doc, set())
         if f in built:
             flags.append(Flag(f, "removed-maybe-built"))
+        elif f in introduced and f.mention.noted:
+            flags.append(Flag(f, "removed-noted"))
+        elif f in unplaced:
+            flags.append(Flag(f, "removed-unplaced"))
         elif f in introduced:
             flags.append(Flag(f, "removed-here"))
+        elif on_added and f.kind == "ambiguous-path":
+            flags.append(Flag(f, "ambiguous-path"))
         elif on_added and f.certain:
             flags.append(Flag(f, "cites-drift"))
         elif on_added and f.kind.startswith("unknown"):

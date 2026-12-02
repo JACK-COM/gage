@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -72,6 +73,41 @@ class FenceTest(unittest.TestCase):
         self.assertEqual(m.segments, ("RetryPolicy", "backoff"))
 
 
+class RemovalNoteTest(unittest.TestCase):
+    """Names in a removal note are marked, never dropped: every span is still a mention."""
+    CASES = {
+        "`X_a` is removed in favor of `Y_b`.": {"X_a"},
+        "- Removes `A_a`, `B_b` and `C_c`.": {"A_a", "B_b", "C_c"},
+        "`old_x` was renamed to `new_y`.": {"old_x"},
+        "`old_x` is replaced by `new_y`.": {"old_x"},
+        "Use `X_a`; `Z_c` no longer exists.": {"Z_c"},
+        "`X.max_r` is removed. Set `X.cap_r` instead.": {"X.max_r"},
+        "Removed in 2.0: `old_x`.": {"old_x"},
+        "| <pre>x</pre> | Renamed to `v2_x` |": set(),
+        "Renames `old_x` to `new_y`.": {"old_x"},
+        # Loose on purpose: these mark a live name, which costs nothing, since a live name
+        # yields no finding and marked drift is still reported.
+        "`X_a` is not removed.": {"X_a"},
+        "`cleanup()` deleted the temp files.": {"cleanup()"},
+        # Controls: no removal word in the clause, so nothing is marked.
+        "`X_a` (deprecated)": set(),
+        "Call `remove_user()` then `X_a`.": set(),
+        "See [guide](https://x.com/removed-items) for `foo_bar()`.": set(),
+        "| `foo_bar()` | returns the removed item |": set(),
+    }
+
+    def test_long_line_stays_fast(self) -> None:
+        start = time.perf_counter()
+        mentions.extract("a.md", "](" * 50000 + " removed " + " and ".join(["`a_b`"] * 1000))
+        self.assertLess(time.perf_counter() - start, 1.0)
+
+    def test_cases(self) -> None:
+        for line, want in self.CASES.items():
+            found = mentions.extract("a.md", line)
+            self.assertEqual(len(found), line.count("`") // 2, line)
+            self.assertEqual({m.text for m in found if m.noted}, want, line)
+
+
 class ScopeTest(unittest.TestCase):
     TRACKED = ["README.md", "docs/a.md", "docs/b.mdx", "i18n/fr/a.md", ".github/x.md", "src/a.py", "NOTES.MD"]
 
@@ -121,6 +157,19 @@ class ResolveTest(unittest.TestCase):
                                ("tool_run", "generated-name"), ("src/old.py", "removed-path"),
                                ("nowhere.py", "unknown-path"), ("old_dir/", "removed-path")})
         self.assertEqual({f.mention.text for f in found if f.certain}, {"gone_name", "src/old.py", "old_dir/"})
+
+    def test_bare_names_are_placed_at_the_root_or_beside_the_doc(self) -> None:
+        m = lambda t: mentions.Mention("docs/a.md", 1, t, "path")  # noqa: E731
+        ch = Change("abc1234567", "2026-01-02")
+        facts = Facts(tracked=["src/a.py"], present=set(), in_code=set(), removed={},
+                      path_history=[("deploy/chart/values.yaml", ch), ("docs/notes.toml", ch),
+                                    ("tasks.toml", ch), ("ops/deep/chart/x.yaml", ch)],
+                      literal_prefixes=set(), suffixes=set())
+        got = {(f.mention.text, f.kind) for f in resolve.resolve(
+            [m("values.yaml"), m("notes.toml"), m("tasks.toml"), m("chart/"), m("deploy/chart/values.yaml")], facts)}
+        self.assertEqual(got, {("values.yaml", "ambiguous-path"), ("notes.toml", "removed-path"),
+                               ("tasks.toml", "removed-path"), ("chart/", "ambiguous-path"),
+                               ("deploy/chart/values.yaml", "removed-path")})
 
     def test_literal_forms_need_a_string_or_placeholder(self) -> None:
         self.assertIn('"tool_', resolve.literal_forms("tool_"))

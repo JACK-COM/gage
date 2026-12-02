@@ -1,7 +1,9 @@
 """Mentions against the code and its history. Drift is something the code once had and no
-longer has, so a mention resolves three ways: live (the code has it now), drifted (the code
-had it, and history says which commit removed, deleted or renamed it), or unknown (the code
-never had it: another system's name, or a typo). Pure: the caller supplies every fact."""
+longer has, so a mention resolves as live (the code has it now), drifted (the code had it,
+and history says which commit removed, deleted or renamed it), or unknown (the code never
+had it: another system's name, or a typo). Drift a person must confirm is set apart: a name
+the code may still build at runtime, and a bare file name matching only a deep path. Pure:
+the caller supplies every fact."""
 from __future__ import annotations
 
 import posixpath
@@ -17,14 +19,21 @@ DRIFTED = ("removed-name", "removed-path")
 @dataclass(frozen=True)
 class Finding:
     mention: Mention
-    kind: str              # "removed-name", "removed-path", "generated-name", "unknown-name", "unknown-path"
+    kind: str              # "removed-name", "removed-path", "generated-name", "ambiguous-path",
+                           # "unknown-name" or "unknown-path"
     missing: str           # the segment or path the code lacks
     change: Change | None = None
 
     @property
     def certain(self) -> bool:
-        """Decidable drift from a marked mention; the only kind `check` may block on."""
-        return self.kind in DRIFTED and not self.mention.noisy
+        """Decidable drift from a marked mention outside a removal note; the only kind
+        `check` may block on."""
+        return self.kind in DRIFTED and not (self.mention.noisy or self.mention.noted)
+
+    @property
+    def noted(self) -> bool:
+        """Drift a removal note cites on purpose ("`X` is removed"): a person checks it."""
+        return self.kind in DRIFTED and self.mention.noted and not self.mention.noisy
 
 
 def words(mentions: Iterable[Mention]) -> set[str]:
@@ -78,6 +87,19 @@ def _within(path: str, cands: tuple[str, str]) -> bool:
     return any(("/" + path).find("/" + c + "/") != -1 for c in cands)
 
 
+def _anchored(path: str, cands: tuple[str, str]) -> bool:
+    """`path` is a candidate itself, or inside one: the doc's words place it."""
+    return any(path == c or path.startswith(c + "/") for c in cands)
+
+
+def placed(m: Mention, files: Iterable[str]) -> bool:
+    """Whether a path mention gives a parent directory (`config/app.yml`), or matches one
+    of `files` at the root or beside its doc, itself or as a directory there. A bare name
+    (`values.yaml`, `chart/`) matching only deeper paths might mean another system's."""
+    cands = _candidates(m)
+    return "/" in cands[0] or any(_anchored(f, cands) for f in files)
+
+
 def path_live(m: Mention, files: set[str], dirs: set[str], in_code: set[str]) -> bool:
     cands = _candidates(m)
     if cands[0] in in_code:
@@ -101,9 +123,16 @@ def resolve(mentions: list[Mention], facts: Facts) -> list[Finding]:
             if path_live(m, files, dirs, facts.in_code):
                 continue
             cands = _candidates(m)
-            hit = next((c for old, c in facts.path_history
-                        if _matches(old, cands) or _within(old, cands)), None)
-            out.append(Finding(m, "removed-path" if hit else "unknown-path", m.text, hit))
+            hits = [(old, c) for old, c in facts.path_history if _matches(old, cands) or _within(old, cands)]
+            where = next((c for old, c in hits if _anchored(old, cands)), None)
+            if where or (hits and "/" in cands[0]):
+                out.append(Finding(m, "removed-path", m.text, where or hits[0][1]))
+            elif hits:
+                # A bare name (`values.yaml`, `chart/`) matching only a path deep in the
+                # tree may mean another system's of that name; only a person can tell.
+                out.append(Finding(m, "ambiguous-path", m.text, hits[0][1]))
+            else:
+                out.append(Finding(m, "unknown-path", m.text))
             continue
         gone = [s for s in m.segments if s not in facts.present]
         if not gone:

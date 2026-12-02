@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from .audit import AuditResult
     from .check import CheckResult, Flag
+    from .model import Change
     from .resolve import Finding
 
 
@@ -18,10 +19,16 @@ def _why(f: Finding) -> str:
         return f"{part}left the code in {c.sha[:9]} ({c.date})"
     if f.kind == "generated-name" and c:
         return f"{part}left the code as a literal in {c.sha[:9]} ({c.date}), but the code still builds names from its parts"
+    if f.kind == "ambiguous-path" and c:
+        return f"a path by this name was {_moved(c)} deep in the tree, but the doc gives no parent directory"
     if f.kind == "removed-path" and c:
-        verb = f"renamed to {c.renamed_to}" if c.renamed_to else "deleted"
-        return f"{verb} in {c.sha[:9]} ({c.date})"
+        return _moved(c)
     return f"{part}was never in this repository"
+
+
+def _moved(c: Change) -> str:
+    verb = f"renamed to {c.renamed_to}" if c.renamed_to else "deleted"
+    return f"{verb} in {c.sha[:9]} ({c.date})"
 
 
 def _line(f: Finding) -> str:
@@ -46,11 +53,15 @@ def _section(title: str, rows: list[Finding]) -> list[str]:
 def text(r: AuditResult) -> str:
     drift = [f for f in r.findings if f.certain]
     generated = [f for f in r.findings if f.kind == "generated-name" and not f.mention.noisy]
+    bare = [f for f in r.findings if f.kind == "ambiguous-path" and not f.mention.noisy]
+    noted = [f for f in r.findings if f.noted]
     unknown = [f for f in r.findings if f.kind.startswith("unknown") and not f.mention.noisy]
     noisy = [f for f in r.findings if f.mention.noisy]
     out = [f"gage audit: {len(r.docs)} docs, {len(r.mentions)} mentions in {r.root}", *_history_note(r.history_left_out)]
     out += _section("Drifted: the code had it, the docs still say it", drift)
     out += _section("Possibly built at runtime: check by hand", generated)
+    out += _section("A bare name that matches only a path deleted deep in the tree: check by hand", bare)
+    out += _section("Drift a removal note cites, likely on purpose: check by hand", noted)
     out += _section("Never in this repository: another system's name, or a typo", unknown)
     out += _section("Unmarked names in prose, from --noisy (never blocking)", noisy)
     if r.unreadable:
@@ -70,6 +81,7 @@ def as_json(r: AuditResult) -> str:
         "findings": [{
             "doc": f.mention.doc, "line": f.mention.line, "text": f.mention.text,
             "kind": f.kind, "missing": f.missing, "certain": f.certain, "noisy": f.mention.noisy,
+            "noted": f.noted,
             "commit": f.change.sha if f.change else None,
             "date": f.change.date if f.change else None,
             "renamed_to": f.change.renamed_to if f.change else None,
@@ -85,6 +97,9 @@ CHECK_WHY = {
     "cites-drift": "added by this change, but {why}",
     "removed-maybe-built": "this change removes {missing} as a literal, but the code still builds names from its parts",
     "added-unknown": "added by this change, and {missing} was never in this repository",
+    "removed-noted": "this change removes {missing}, and the doc line notes the removal",
+    "removed-unplaced": "this change deletes {missing} deep in the tree, and the doc gives no parent directory, so it may mean another",
+    "ambiguous-path": "added by this change, but {why}",
 }
 
 

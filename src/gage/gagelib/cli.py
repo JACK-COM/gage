@@ -113,6 +113,8 @@ def cmd_selftest(_: argparse.Namespace) -> int:
         ("drift", pairs(plain, lambda f: f.certain), fixture.EXPECTED_DRIFT),
         ("never in the repository", pairs(plain, lambda f: f.kind.startswith("unknown")), fixture.EXPECTED_UNKNOWN),
         ("built at runtime", pairs(plain, lambda f: f.kind == "generated-name"), fixture.EXPECTED_GENERATED),
+        ("bare file name", pairs(plain, lambda f: f.kind == "ambiguous-path"), fixture.EXPECTED_AMBIGUOUS),
+        ("removal note", pairs(plain, lambda f: f.noted), fixture.EXPECTED_NOTED),
         ("--noisy prose", pairs(loud, lambda f: f.mention.noisy), fixture.EXPECTED_NOISY),
         ("--exclude i18n/**", pairs(narrowed, lambda f: f.certain),
          {e for e in fixture.EXPECTED_DRIFT if not e[0].startswith("i18n/")}),

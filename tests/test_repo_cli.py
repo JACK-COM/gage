@@ -179,7 +179,7 @@ class CliTest(TempRepo):
         self.assertEqual(self.run_cli("audit", "--all")[0], 0)
 
     def test_history_docs_are_counted_and_read_on_request(self) -> None:
-        self.commit({"CHANGELOG.md": "- Renames `old_name`.\n"})
+        self.commit({"CHANGELOG.md": "- Speeds up `old_name`.\n"})
         _, out, _ = self.run_cli("audit", "--all")
         self.assertIn("Left out 1 history docs", out)
         self.assertNotIn("CHANGELOG.md:", out)
@@ -190,6 +190,15 @@ class CliTest(TempRepo):
         self.assertIn("CHANGELOG.md:1", out)
         code, out, _ = self.run_cli("check", "HEAD~1..HEAD", "--json", "--root", str(self.root))
         self.assertEqual((code, json.loads(out)["history_left_out"]), (0, ["CHANGELOG.md"]))
+
+    def test_removal_note_drift_is_reported_apart(self) -> None:
+        self.commit({"docs/up.md": "`old_name` is removed.\n"})
+        _, out, _ = self.run_cli("audit", "--all")
+        self.assertIn("Drift a removal note cites", out)
+        self.assertIn("docs/up.md:1", out)
+        _, out, _ = self.run_cli("audit", "--all", "--json")
+        rows = {(f["doc"], f["certain"], f["noted"]) for f in json.loads(out)["findings"]}
+        self.assertEqual(rows, {("README.md", True, False), ("docs/up.md", False, True)})
 
     def test_path_outside_the_repository(self) -> None:
         code, _, err = self.run_cli("audit", "/")
@@ -230,6 +239,25 @@ class CheckTest(TempRepo):
         self.assertEqual(code, 1)
         flags = json.loads(out)["flags"]
         self.assertEqual([(f["text"], f["reason"]) for f in flags], [("old_name", "removed-here")])
+
+    def test_bare_file_name_deleted_deep_warns_and_at_root_blocks(self) -> None:
+        self.commit({"deploy/chart/values.yaml": "a: 1\n", "tasks.toml": "x = 1\n",
+                     "docs/ops.md": "Edit `values.yaml`, then `tasks.toml`.\n"}, "two")
+        git(self.root, "rm", "-q", "deploy/chart/values.yaml", "tasks.toml")
+        code, out = self.run_check("--json")
+        flags = {(f["text"], f["reason"], f["blocking"]) for f in json.loads(out)["flags"]}
+        self.assertEqual(flags, {("values.yaml", "removed-unplaced", False), ("tasks.toml", "removed-here", True)})
+        self.assertEqual(code, 1)
+
+    def test_added_line_citing_a_bare_name_deleted_deep_warns(self) -> None:
+        self.commit({"deploy/chart/values.yaml": "a: 1\n"}, "two")
+        self.commit({"deploy/chart/values.yaml": None}, "three")
+        (self.root / "docs").mkdir()
+        (self.root / "docs/ops.md").write_text("Edit `values.yaml`.\n", encoding="utf-8")
+        git(self.root, "add", "-A")
+        code, out = self.run_check("--json")
+        self.assertEqual([(f["text"], f["reason"]) for f in json.loads(out)["flags"]], [("values.yaml", "ambiguous-path")])
+        self.assertEqual(code, 0)
 
     def test_unstaged_edits_are_not_judged(self) -> None:
         (self.root / "a.py").write_text("def keep_name():\n    pass\n", encoding="utf-8")
