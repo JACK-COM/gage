@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-labelledby="t">
+<title id="t">Gage</title>
+<rect width="100" height="100" rx="22" fill="#F2EEE6"/>
+<rect x="34" y="19" width="7.5" height="30" rx="3.75" fill="#17171B"/>
+<rect x="42.5" y="14" width="7.5" height="35" rx="3.75" fill="#17171B"/>
+<rect x="51" y="16" width="7.5" height="33" rx="3.75" fill="#17171B"/>
+<rect x="59.5" y="22" width="7.5" height="27" rx="3.75" fill="#17171B"/>
+<rect x="20" y="46" width="9.5" height="24" rx="4.75" transform="rotate(-32 30 66)" fill="#17171B"/>
+<rect x="33.5" y="38" width="34" height="33" rx="7" fill="#17171B"/>
+<path d="M35 71 L66 71 L73 93 L27 93 Z" fill="#17171B"/>
+<rect x="33.5" y="31" width="34" height="2" fill="#F2EEE6"/>
+<rect x="33.5" y="50" width="34" height="2.5" fill="#F2EEE6"/>
+<rect x="33.5" y="58" width="34" height="2.5" fill="#F2EEE6"/>
+<rect x="31" y="70" width="39" height="3" fill="#F2EEE6"/>
+<circle cx="50" cy="83" r="3" fill="#F2EEE6"/>
+</svg>

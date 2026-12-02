@@ -1,4 +1,4 @@
-.PHONY: help test typecheck
+.PHONY: help test typecheck version version-patch version-minor version-major _bump-version
 .SILENT:
 
 # Pinned, so a mypy release never fails a commit the code did not change.
@@ -17,3 +17,25 @@ test: ## | Check the types, then run tests/ and the planted-drift selftest
 
 typecheck: ## | Type-check src/gage as Python 3.11 reads it ([tool.mypy] in pyproject.toml)
 	$(MYPY)
+
+version-patch: ## | Release the next PATCH version: stamp, test, tag, push, move the formula
+	@$(MAKE) _bump-version BUMP=patch
+
+version-minor: ## | Release the next MINOR version: stamp, test, tag, push, move the formula
+	@$(MAKE) _bump-version BUMP=minor
+
+version-major: ## | Release the next MAJOR version: stamp, test, tag, push, move the formula
+	@$(MAKE) _bump-version BUMP=major
+
+version: version-patch ## | Alias for version-patch (the common release)
+
+# `__version__` in gagelib/__init__.py is the one home (pyproject.toml reads it at build
+# time), so the next version is computed from it and handed to scripts/release.sh, which
+# owns every step after that and refuses a dirty tree or an existing tag.
+_bump-version:
+	@NEXT=$$(python3 -c "import re,sys; \
+		v=re.search(r'^__version__ = \"(\d+)\.(\d+)\.(\d+)\"', open('src/gage/gagelib/__init__.py').read(), re.M); \
+		M,m,p=map(int,v.groups()); \
+		print({'major':f'{M+1}.0.0','minor':f'{M}.{m+1}.0','patch':f'{M}.{m}.{p+1}'}['$(BUMP)'])") && \
+		echo "--- Releasing $$NEXT ($(BUMP)) ---" && \
+		scripts/release.sh "$$NEXT"
