@@ -457,7 +457,8 @@ def removals(root: Path, words: Iterable[str], exclude: Iterable[str], rev: str 
     pending = set(words) - set(claimed)
     if pending and seen >= SERIAL_FIRST:
         commits = _git(root, "rev-list", *start, *spec).decode().split()[SERIAL_FIRST:]
-        _walk_slices(root, spec, commits, pending, claimed, lock, stop)
+        if commits:  # `git log --no-walk --stdin` given nothing walks HEAD instead
+            _walk_slices(root, spec, commits, pending, claimed, lock, stop)
     return {w: change for w, (_, change) in claimed.items()}
 
 
