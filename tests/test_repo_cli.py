@@ -224,6 +224,13 @@ class CheckDiffTest(CheckTest):
         self.assertEqual(self.reasons(), [], "the real index holds no staged change")
 
 
+class EntryPointTest(unittest.TestCase):
+    def test_entry_point_is_executable(self) -> None:
+        """The Homebrew formula symlinks gage.py onto PATH, so it must carry its exec bit."""
+        entry = Path(__file__).resolve().parents[1] / "src" / "gage" / "gage.py"
+        self.assertTrue(os.access(entry, os.X_OK), f"chmod +x {entry}")
+
+
 class FirstCommitTest(unittest.TestCase):
     def test_check_before_any_commit(self) -> None:
         with tempfile.TemporaryDirectory() as d:
