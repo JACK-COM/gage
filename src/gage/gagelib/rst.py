@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import re
 
-from .mentions import CLAUSE, REMOVAL, SUCCESSOR, Mention, classify, defined, doc_local
+from .mentions import CLAUSE, REMOVAL, SUCCESSOR, Mention, classify, defined, doc_local, span_blank
 
 DIRECTIVE = re.compile(r"^(\s*)\.\.\s+(?:([\w-]+):)?([\w-]+)::(.*)$")
 OBJECTS = frozenset(["class", "function", "method", "attribute", "exception", "data", "decorator", "property",
@@ -193,11 +193,11 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
                 unlinked = m.group(3).startswith("!")
                 if target and classify(target) and (noisy or not unlinked):
                     found.append((m.start(), target, unlinked))
-        work = ROLE.sub(_blank, work)
+        work = ROLE.sub(span_blank, work)
         for m in LITERAL.finditer(work):
             if classify(m.group(1)):
                 found.append((m.start(), m.group(1), False))
-        work = LITERAL.sub(_blank, work)
+        work = LITERAL.sub(span_blank, work)
         if noisy:
             for m in INTERPRETED.finditer(work):
                 if classify(m.group(1)):

@@ -59,6 +59,12 @@ def cmd_audit(a: argparse.Namespace) -> int:
         ):
             print("Stopped before reading anything.", file=sys.stderr)
             return 3
+    nested = repo.ignored_repositories(root)
+    if nested:
+        shown = ", ".join(nested[:3]) + (f" and {len(nested) - 3} more" if len(nested) > 3 else "")
+        print(f"gage: .gitignore leaves out {len(nested)} nested repositor{'y' if len(nested) == 1 else 'ies'} "
+              f"({shown}); names only they hold read as drift or never seen. Audit each from inside it.",
+              file=sys.stderr)
     result = audit.run(root, sel, noisy=a.noisy, planned=planned)
     print(report.as_json(result) if a.json else report.text(result, unknown=a.unknown))
     if result.findings and not a.json:

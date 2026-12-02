@@ -51,8 +51,13 @@ PRODUCT = re.compile(r"^[A-Z][A-Za-z0-9]*\.(?:js|ts)$")
 # word: a deprecated name still exists, so a doc calling a removed one deprecated drifted.
 # "Remove" is one, though instructions use it too ("Remove `x.yml` before running"): such a
 # line's drift is shown for a person to check rather than blocking, the cost the rule accepts.
-REMOVAL = re.compile(r"\b(?:remove|removed|removes|removing|removal|deleted|deletes|dropped|drops|retired|renamed|renames|replaced|replaces"
-                     r"|superseded|no longer (?:exists?|supported|available))\b", re.IGNORECASE)
+SPAN_MARK = "\x01"  # where a blanked code span began; no reader treats it as markup
+# A present-tense form is also a plural noun ("selective renames" in a plan), so it is a
+# cue only with an object after it: "Renames `X`", "removes the", "drops support".
+REMOVAL = re.compile(r"\b(?:remove|removed|removing|removal|deleted|dropped|retired|renamed|replaced"
+                     r"|superseded|no longer (?:exists?|supported|available))\b"
+                     r"|\b(?:removes|deletes|drops|renames|replaces)\b(?=\s+(?:[`\x01]|the\b|its\b|a\b|an\b|all\b|support\b))",
+                     re.IGNORECASE)
 SUCCESSOR = re.compile(r"\bin favou?r of\b|\breplaced (?:by|with)\b|\bto\b|\buse\b|->|\u2192", re.IGNORECASE)
 # A heading holding a removal word ("## Removed deprecated features") makes its whole
 # section a removal note, down to the next heading at its level or above. ATX headings
@@ -136,8 +141,14 @@ def doc_local(found: list[Mention], local: set[str]) -> list[Mention]:
 
 def _prose(line: str) -> str:
     """`line` with code spans and link targets blanked, so `remove_user` or a URL never
-    reads as a removal word; blanking keeps every offset."""
-    return LINKS.sub(lambda m: " " * len(m.group(0)), SPAN.sub(lambda m: " " * len(m.group(0)), line))
+    reads as a removal word; blanking keeps every offset. A span leaves a marker, SPAN_MARK,
+    which tells REMOVAL an object follows ("Removes `x`")."""
+    return LINKS.sub(lambda m: " " * len(m.group(0)), SPAN.sub(span_blank, line))
+
+
+def span_blank(m: re.Match[str]) -> str:
+    """A code span blanked to SPAN_MARK and spaces, at the same length."""
+    return SPAN_MARK + " " * (len(m.group(0)) - 1)
 
 
 def _noted(line: str, in_note: bool = False) -> list[tuple[int, int]]:

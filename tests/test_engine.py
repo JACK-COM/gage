@@ -86,6 +86,7 @@ class RemovalNoteTest(unittest.TestCase):
         "Removed in 2.0: `old_x`.": {"old_x"},
         "| <pre>x</pre> | Renamed to `v2_x` |": set(),
         "Renames `old_x` to `new_y`.": {"old_x"},
+        "Phase 4: selective renames (`v_ne`) fold into the `v_max` cleanup.": set(),
         # Loose on purpose: these mark a live name, which costs nothing, since a live name
         # yields no finding and marked drift is still reported.
         "`X_a` is not removed.": {"X_a"},
@@ -170,7 +171,7 @@ class ScopeTest(unittest.TestCase):
         self.assertEqual(scope.history_left_out(tracked, scope.Scope(paths=("docs/",))), ["docs/release-notes/v2.md"])
 
     def test_release_fragments_and_whats_new_are_history(self) -> None:
-        tracked = ["Misc/NEWS.d/3.11.0a1.rst", "Doc/whatsnew/3.13.rst", "Doc/library/os.rst"]
+        tracked = ["Misc/NEWS.d/3.11.0a1.rst", "Doc/whatsnew/3.13.rst", "Doc/library/os.rst", "memory/archive/old.md"]
         self.assertEqual(scope.docs(tracked, scope.Scope()), ["Doc/library/os.rst"])
 
     def test_a_deprecation_timeline_is_history(self) -> None:

@@ -162,7 +162,8 @@ ROOT_HISTORY_FILE = re.compile(rf"(changes|history|news){_SUFFIX}", re.I)
 # A blog announces releases, so its posts name what each release removed.
 HISTORY_DIRS = frozenset({"changelog", "changelogs", "release-notes", "release_notes", "releasenotes",
                           "releases", ".changeset", ".changesets", "blog",
-                          "news.d", "whatsnew"})  # CPython's per-release fragments and What's New
+                          "news.d", "whatsnew",  # CPython's per-release fragments and What's New
+                          "archive", "archives", "archived"})
 # The attributes a repository (or a user, through core.attributesFile) sets to override
 # the built-in rules: `gage-history` marks a history doc and `-gage-history` reads one the
 # rules would leave out; `gage-ignore` leaves a doc out and `-gage-ignore` reads a

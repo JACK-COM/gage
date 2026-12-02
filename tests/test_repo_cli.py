@@ -640,6 +640,14 @@ class RuntimeBuiltTest(TempRepo):
             repo.SERIAL_FIRST, repo.MIN_CHUNK, repo.MAX_WALKERS = saved
         self.assertEqual(set(serial), set(words))
 
+    def test_a_gitignored_nested_repository_is_named(self) -> None:
+        self.commit({".gitignore": "/api/\n", "docs/a.md": "ok\n"}, "one")
+        subprocess.run(["git", "init", "-q", str(self.root / "api")], check=True)
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            cli.main(["audit", "--all", "--root", str(self.root)])
+        self.assertIn("leaves out 1 nested repository (api/)", err.getvalue())
+
     def test_help_review_prints_and_text_output_points_to_it(self) -> None:
         out = io.StringIO()
         with redirect_stdout(out):

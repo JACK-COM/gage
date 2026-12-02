@@ -201,6 +201,15 @@ def attributes(root: Path, paths: Iterable[str], names: tuple[str, ...],
     return states
 
 
+def ignored_repositories(root: Path) -> list[str]:
+    """Directories .gitignore excludes that are git repositories of their own (a workspace
+    holding its projects): their code is invisible here, so names only they hold read as
+    never seen or as drift."""
+    out = _git(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
+    dirs = [d for d in out.decode("utf-8", "replace").split("\0") if d.endswith("/")]
+    return [d for d in dirs if (root / d / ".git").exists()]
+
+
 def _climbs(path: str) -> bool:
     """Whether `path` leaves the repository (`../x`, `a/../../x`); `..data/x` does not."""
     n = posixpath.normpath(path)
