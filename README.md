@@ -9,7 +9,7 @@
 
 *Stand by what you wrote.* One piece of [the Panoply](https://github.com/JACK-COM/homebrew-panoply).
 
-A gage was the glove a knight threw down as a pledge to stand by his word. Gage holds a repository's docs to theirs: it reports the names and file paths the docs still mention after the code dropped them, with the commit that dropped each. As a pre-commit hook or a CI step, it stops a commit or pull request from adding more. It works from what git already records, and needs no extra annotations.
+A gage was the glove a knight threw down as a pledge to stand by his word. Gage holds a repository's docs to theirs: it reports names and file paths present in docs after code dropped them. As a pre-commit hook or a CI step, it stops a commit or pull request from increasing the divergence between code and docs. It works with your existing git repository.
 
 **[Read the Gage guide](https://github.com/JACK-COM/homebrew-panoply/blob/main/docs/gage/README.md)**: when to use it, the first five minutes, what each finding means, guarding commits and pull requests, and troubleshooting.
 
@@ -27,7 +27,8 @@ Then run `gage selftest`, and add `gage check --staged` to your pre-commit hook.
 
 ## Requirements
 
-Python 3.11 or later and git, and nothing else. Gage reads only tracked files and never writes. It ignores the `GIT_*` variables it inherits, except a hook's own index, so it is safe inside a git hook. It reads Markdown and MDX docs, and the code beside them may be in any language. Tested on macOS; on Windows, run it under WSL.
+Python 3.11 or later and git. Gage reads only tracked files: it ignores inherited `GIT_*` variables, except a hook's own index, and is safe inside a git hook.
+Gage reads Markdown and MDX docs, and works with any code beside them. Tested on macOS; on Windows, run it under WSL.
 
 ## Developing
 
