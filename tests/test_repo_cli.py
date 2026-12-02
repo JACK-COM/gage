@@ -16,7 +16,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "gage"))
 
-from gagelib import attrfile, cli, fixture, repo  # noqa: E402
+from gagelib import attrfile, cli, fixture, repo, scopecmd  # noqa: E402
 
 
 def git(root: Path, *args: str) -> None:
@@ -360,7 +360,7 @@ class ScopeWriteTest(TempRepo):
         self.assertEqual(self.scope("not-yet/*/**", "--mark", "ignore")[0], 0)
 
     def test_unwritable_file_reports_without_a_traceback(self) -> None:
-        with mock.patch.object(cli, "_save", side_effect=cli.UsageError("cannot write x: Permission denied")):
+        with mock.patch.object(scopecmd, "_save", side_effect=cli.UsageError("cannot write x: Permission denied")):
             code, _, err = self.scope("blog", "--mark", "read")
         self.assertEqual((code, "Permission denied" in err), (2, True))
 
@@ -382,9 +382,9 @@ class ScopeWriteTest(TempRepo):
         def edit(confirmed: bool) -> tuple[int, str]:
             out, err = Tty(), io.StringIO()
             with mock.patch("sys.stdin.isatty", return_value=True), redirect_stdout(out), redirect_stderr(err), \
-                    mock.patch.object(cli.picker, "pick_curses", choose), \
-                    mock.patch.object(cli.picker, "pick_prompt", choose), \
-                    mock.patch.object(cli, "_confirm", return_value=confirmed):
+                    mock.patch.object(scopecmd.picker, "pick_curses", choose), \
+                    mock.patch.object(scopecmd.picker, "pick_prompt", choose), \
+                    mock.patch.object(scopecmd, "_confirm", return_value=confirmed):
                 code = cli.main(["scope", "--edit", "--root", str(self.root)])
             return code, err.getvalue()
 
@@ -416,9 +416,9 @@ class ScopeWriteTest(TempRepo):
             (self.root / ".gitattributes").write_text("*.png binary\n*.jpg binary\n", encoding="utf-8")
             return True
         args = mock.Mock(dry_run=False)
-        with mock.patch.object(cli, "_confirm", meddle), redirect_stdout(io.StringIO()):
+        with mock.patch.object(scopecmd, "_confirm", meddle), redirect_stdout(io.StringIO()):
             with self.assertRaises(cli.UsageError):
-                cli._write_attrs(args, self.root, self.root / ".gitattributes", {"blog/**": "read"}, set(), ask=True)
+                scopecmd._write_attrs(args, self.root, self.root / ".gitattributes", {"blog/**": "read"}, set(), ask=True)
         self.assertEqual((self.root / ".gitattributes").read_text(encoding="utf-8"), "*.png binary\n*.jpg binary\n")
 
     @unittest.skipIf(os.geteuid() == 0, "root writes anywhere")

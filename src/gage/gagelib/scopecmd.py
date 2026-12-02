@@ -1,0 +1,351 @@
+"""`gage scope`: explain which docs a run reads and why, and write the attribute rules that
+change it (`--mark`, `--edit`)."""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+from . import attrfile, picker, repo, scope
+from .cliutil import UsageError, _confirm, _repo_glob, _repo_path, _repo_paths
+from .repo import find_root
+
+
+LABELS = {
+    "doc": "read",
+    "history": "history",
+    "ignored": "ignored",
+    "third-party": "third-party",
+    "not-doc": "not a doc",
+}
+
+
+def _deciding_dir(doc: str, kind: str) -> str:
+    """The topmost directory whose own verdict is `kind`, so a summary groups `blog/2024/`
+    and `blog/2025/` under `blog/`; the doc itself when no directory decides."""
+    parts = doc.split("/")
+    for i in range(1, len(parts)):
+        d = "/".join(parts[:i])
+        if scope.place(scope.probe(d)).kind == kind:
+            return d + "/"
+    return doc
+
+
+EXPECTED_KIND = {"read": "doc", "history": "history", "ignore": "ignored"}
+
+
+def _read_attrs(target: Path) -> str:
+    try:
+        return (
+            target.read_bytes().decode("utf-8", "surrogateescape")
+            if target.exists()
+            else ""
+        )
+    except OSError as e:
+        raise UsageError(f"cannot read {target}: {e.strerror}") from e
+
+
+def _out(text: str) -> None:
+    """Print text that may carry bytes from a file in another encoding, whatever the
+    terminal's encoding; Python before 3.14 would raise on them."""
+    safe = text.encode("utf-8", "backslashreplace")
+    buffer = getattr(sys.stdout, "buffer", None)
+    if buffer is None:  # a text-only stream, such as a test's
+        print(safe.decode("utf-8"), end="")
+        return
+    sys.stdout.flush()
+    buffer.write(safe)
+    buffer.flush()
+
+
+def _save(target: Path, text: str) -> None:
+    """Write through a temporary file and a rename, so an interrupted write leaves the old
+    file whole; a symlinked file is written where the link points, keeping the link. A new
+    file gets the mode the umask gives, as an editor would make it, since a .gitattributes
+    is shared."""
+    real = target.resolve()
+    tmp: str | None = None
+    done = False
+    try:
+        real.parent.mkdir(parents=True, exist_ok=True)
+        if real.exists():
+            mode = real.stat().st_mode & 0o7777
+        else:
+            umask = os.umask(0)
+            os.umask(umask)
+            mode = 0o666 & ~umask
+        fd, tmp = tempfile.mkstemp(dir=real.parent, prefix=".gage-", suffix=".tmp")
+        with os.fdopen(fd, "wb") as f:
+            f.write(text.encode("utf-8", "surrogateescape"))
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, real)
+        done = True
+    except OSError as e:
+        raise UsageError(f"cannot write {target}: {e.strerror}") from e
+    finally:
+        if tmp and not done:
+            Path(tmp).unlink(missing_ok=True)
+
+
+def _write_attrs(
+    a: argparse.Namespace,
+    root: Path,
+    target: Path,
+    set_to: dict[str, str],
+    drop: set[str],
+    ask: bool,
+) -> int:
+    """Show the change to `target` as a diff, then write it (after a yes, when `ask`).
+    Afterwards ask git whether each rule in Gage's block, and each dropped one, now reads
+    as chosen, since a deeper .gitattributes, info/attributes or the repository's own file
+    (over the user's) can override the file Gage writes."""
+    if target == root / ".gitattributes" and target.is_symlink():
+        raise UsageError(
+            ".gitattributes is a symbolic link, which git ignores; "
+            "replace it with a file first"
+        )
+    old = _read_attrs(target)
+    try:
+        new = attrfile.edit(old, set_to, drop)
+    except attrfile.AttrFileError as e:
+        raise UsageError(f"{target}: {e}") from e
+    if new == old:
+        print("Nothing to change.")
+        return 0
+    shown = (
+        str(target.relative_to(root)) if target.is_relative_to(root) else str(target)
+    )
+    _out(attrfile.diff(old, new, shown))
+    if a.dry_run:
+        print("Dry run: nothing written.")
+        return 0
+    if ask and not _confirm(f"Write {shown}? [y/N] "):
+        print("Stopped; nothing written.", file=sys.stderr)
+        return 3
+    if _read_attrs(target) != old:
+        raise UsageError(f"{shown} changed while you chose; nothing written, so run it again")
+    _save(target, new)
+    print(
+        f"Wrote {shown}."
+        + (
+            " Commit it so every run and teammate gets the same rules."
+            if target == root / ".gitattributes"
+            else ""
+        )
+    )
+    globs = [pt for pt in set_to if attrfile.sample(pt) is None]
+    if globs:
+        _out(
+            "A glob rule wins over every rule above it in Gage's block; "
+            "check what they cover with `gage scope PATH`: " + ", ".join(globs) + "\n"
+        )
+    expect: dict[str, str] = {}
+    for entry in attrfile.entries(new):
+        sample = attrfile.sample(entry.pattern)
+        if sample:
+            expect[sample] = EXPECTED_KIND[entry.choice]
+    for pattern in drop:
+        sample = attrfile.sample(pattern)
+        if sample:
+            expect[sample] = scope.place(sample).kind
+    got = repo.attributes(root, list(expect), scope.ATTRIBUTES)
+    for path, want in expect.items():
+        kind = scope.place(path, got.get(path)).kind
+        if kind != want and not (want == "ignored" and kind == "third-party"):
+            print(
+                f"gage: {path} reads as {LABELS[kind]}, not {LABELS[want]}: another attributes file "
+                f"overrides this one (`git check-attr -a {path}` shows what applies)",
+                file=sys.stderr,
+            )
+    return 0
+
+
+def _mark(a: argparse.Namespace, root: Path) -> int:
+    """`gage scope PATH... --mark CHOICE`: write one line per path, as asked even when the
+    built-in rule already agrees, or drop Gage's line for `default`."""
+    if not a.paths:
+        raise UsageError("--mark needs at least one path or pattern")
+    patterns = []
+    try:
+        if a.user:
+            target = repo.user_attributes_file(root)
+            for p in a.paths:
+                if (
+                    "/" not in p.rstrip("/")
+                    and not p.endswith("/")
+                    and not attrfile.GLOB.search(p)
+                ):
+                    raise UsageError(
+                        f"with --user, {p!r} names nothing: write `{p}/` for a directory "
+                        f"at each repository's root, or `**/{p}/**` for one at any depth"
+                    )
+                patterns.append(
+                    attrfile.pattern_for(
+                        p, p.endswith("/"), is_glob=bool(attrfile.GLOB.search(p))
+                    )
+                )
+        else:
+            target = root / ".gitattributes"
+            start = Path(a.root).resolve() if a.root else Path.cwd()
+            for raw in a.paths:
+                if attrfile.GLOB.search(raw) and not (start / raw).exists():
+                    glob = _repo_glob(raw, start, root)
+                    patterns.append(attrfile.pattern_for(glob, False, is_glob=True))
+                    continue
+                rel = _repo_path(raw, start, root)
+                full = root / rel
+                if full.exists():
+                    patterns.append(attrfile.pattern_for(rel, full.is_dir()))
+                else:
+                    raise UsageError(
+                        f"{raw} does not exist here; give a glob (`docs/*/blog/**`) to write "
+                        "a pattern for paths that may appear later"
+                    )
+    except attrfile.AttrFileError as e:
+        raise UsageError(str(e)) from e
+    if a.mark == "default":
+        return _write_attrs(a, root, target, {}, set(patterns), ask=False)
+    return _write_attrs(
+        a, root, target, {pt: a.mark for pt in patterns}, set(), ask=False
+    )
+
+
+def _pick(rows: list[picker.Row]) -> bool:
+    """The curses list where the terminal can run it, else the numbered prompt."""
+    if os.environ.get("TERM", "dumb") == "dumb":
+        return picker.pick_prompt(rows)
+    try:
+        import curses
+    except ImportError:  # some Windows Pythons ship without curses
+        return picker.pick_prompt(rows)
+    os.environ.setdefault("ESCDELAY", "25")  # Esc quits at once, not after a one-second wait
+    try:
+        return picker.pick_curses(rows)
+    except curses.error:  # a terminal curses cannot drive
+        return picker.pick_prompt(rows)
+
+
+def _edit(a: argparse.Namespace, root: Path) -> int:
+    """`gage scope --edit`: pick choices in a list, review the diff, then write."""
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        raise UsageError(
+            "--edit needs a terminal; use `gage scope PATH --mark CHOICE` in scripts"
+        )
+    target = repo.user_attributes_file(root) if a.user else root / ".gitattributes"
+    try:
+        existing = attrfile.entries(_read_attrs(target))
+    except attrfile.AttrFileError as e:
+        raise UsageError(f"{target}: {e}") from e
+    docs = [t for t in repo.tracked(root) if t.lower().endswith(scope.DOC_SUFFIXES)]
+    found = picker.candidates(docs)
+    attrs = repo.attributes(
+        root, [scope.probe(c) if d else c for c, d in found], scope.ATTRIBUTES
+    )
+    skipped: list[str] = []
+    rows = picker.build_rows(
+        docs,
+        lambda probe: scope.place(probe, attrs.get(probe)).kind,
+        existing,
+        found,
+        skipped,
+    )
+    for reason in skipped:
+        print(f"gage: left out of the list: {reason}", file=sys.stderr)
+    if not rows:
+        print("No docs to choose for.")
+        return 0
+    go = _pick(rows)
+    if not go:
+        print("Stopped; nothing written.", file=sys.stderr)
+        return 3
+    set_to, drop = picker.changes(rows, existing)
+    return _write_attrs(a, root, target, set_to, drop, ask=True)
+
+
+def cmd_scope(a: argparse.Namespace) -> int:
+    """With no paths: the built-in rules, and what they and the attributes leave out here.
+    With paths: each doc under them, whether `gage audit PATH` reads it, and the rule that
+    decided. `--mark` and `--edit` change the rules."""
+    root = find_root(Path(a.root or ".").resolve())
+    if a.edit and (a.paths or a.mark or a.history):
+        raise UsageError(
+            "--edit chooses in a list; give it no paths, --mark or --history"
+        )
+    if a.mark and a.history:
+        raise UsageError("--history explains; it does not go with --mark")
+    if a.edit:
+        return _edit(a, root)
+    if a.mark:
+        return _mark(a, root)
+    if a.user or a.dry_run:
+        raise UsageError("--user and --dry-run go with --mark or --edit")
+    tracked = repo.tracked(root)
+    paths = _repo_paths(a, root)
+    if paths:
+        sel = scope.Scope(tuple(paths), history=a.history)
+        docs = [
+            t
+            for t in tracked
+            if t.lower().endswith(scope.DOC_SUFFIXES)
+            and any(
+                p == "." or t == p or t.startswith(p.rstrip("/") + "/") for p in paths
+            )
+        ]
+        extra = [p for p in paths if p not in tracked and Path(root, p).is_file()]
+        attrs = repo.attributes(
+            root, scope.attr_paths(docs, sel) + extra, scope.ATTRIBUTES
+        )
+        read = set(scope.select(docs, sel, attrs)[0])
+        if not docs and not extra:
+            print("No docs under " + ", ".join(paths))
+        for t in [*docs, *extra]:
+            v = scope.place(t, attrs.get(t))
+            if t in extra:
+                print(
+                    f"{LABELS[v.kind]:<12} {t} (untracked; a run reads only tracked files)  {v.rule}"
+                )
+            elif t in read and v.kind != "doc":
+                why = (
+                    "--history"
+                    if v.kind == "history" and a.history
+                    else "named on the command line"
+                )
+                print(
+                    f"{'read':<12} {t}  {why}; a whole-repository run leaves it out: {v.rule}"
+                )
+            else:
+                print(f"{LABELS[v.kind]:<12} {t}  {v.rule}")
+        return 0
+    docs = [t for t in tracked if t.lower().endswith(scope.DOC_SUFFIXES)]
+    attrs = repo.attributes(root, docs, scope.ATTRIBUTES)
+    kinds: dict[str, list[str]] = {}
+    for d in docs:
+        kinds.setdefault(scope.place(d, attrs.get(d)).kind, []).append(d)
+    print(
+        "# Built-in rules, approximately, in .gitattributes form. Gage matches them ignoring case.\n"
+        "# Override one for a repository in .gitattributes, or for every repository in git's\n"
+        "# user attributes file (~/.config/git/attributes): `blog/** -gage-history` reads a\n"
+        "# blog, `examples/** gage-ignore` leaves a directory out."
+    )
+    print("\n".join(scope.builtin_rules()))
+    print(
+        f"\nHere, of {len(docs)} docs: "
+        + ", ".join(
+            f"{len(kinds.get(k, []))} {LABELS[k]}" for k in ("doc", *scope.LEFT_OUT)
+        )
+    )
+    for k in scope.LEFT_OUT:
+        groups: dict[str, int] = {}
+        for d in kinds.get(k, []):
+            head = _deciding_dir(d, k)
+            groups[head] = groups.get(head, 0) + 1
+        for head, n in sorted(groups.items()):
+            print(
+                f"  {LABELS[k]:<12} {head}{f' ({n} docs)' if head.endswith('/') else ''}"
+            )
+    print("\n`gage scope PATH` shows the rule that decided each doc under PATH.")
+    return 0
