@@ -16,7 +16,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "gage"))
 
-from gagelib import cli, fixture, repo  # noqa: E402
+from gagelib import attrfile, cli, fixture, repo  # noqa: E402
 
 
 def git(root: Path, *args: str) -> None:
@@ -260,6 +260,198 @@ class CliTest(TempRepo):
             with redirect_stderr(err):
                 self.assertEqual(cli.main(["audit", "--all", "--root", d]), 2)
             self.assertIn("not inside a git repository", err.getvalue())
+
+
+class ScopeWriteTest(TempRepo):
+    def setUp(self) -> None:
+        super().setUp()
+        self.commit({"a.py": "def old_name():\n    pass\n", "blog/p.md": "Use `old_name`.\n",
+                     ".gitattributes": "*.png binary\n"})
+        self.commit({"a.py": "def new_name():\n    pass\n"})
+
+    def scope(self, *args: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = cli.main(["scope", *args, "--root", str(self.root)])
+        return code, out.getvalue(), err.getvalue()
+
+    def drift_docs(self) -> set[str]:
+        out_io = io.StringIO()
+        with redirect_stdout(out_io):
+            cli.main(["audit", "--all", "--json", "--root", str(self.root)])
+        return {f["doc"] for f in json.loads(out_io.getvalue())["findings"]}
+
+    def test_mark_read_writes_a_block_that_git_and_audit_honour(self) -> None:
+        self.assertEqual(self.drift_docs(), set())
+        code, out, _ = self.scope("blog", "--mark", "read")
+        self.assertEqual(code, 0)
+        self.assertIn("+blog/** -gage-history -gage-ignore", out)
+        text = (self.root / ".gitattributes").read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("*.png binary\n"))
+        self.assertEqual(self.drift_docs(), {"blog/p.md"})
+        code, out, _ = self.scope("blog", "--mark", "default")
+        self.assertEqual((self.root / ".gitattributes").read_text(encoding="utf-8"), "*.png binary\n")
+        self.assertEqual(self.drift_docs(), set())
+        self.assertIn("Nothing to change.", self.scope("blog", "--mark", "default")[1])
+
+    def test_dry_run_writes_nothing(self) -> None:
+        code, out, _ = self.scope("blog", "--mark", "read", "--dry-run")
+        self.assertIn("Dry run", out)
+        self.assertEqual((self.root / ".gitattributes").read_text(encoding="utf-8"), "*.png binary\n")
+
+    def test_an_overriding_attributes_file_is_reported(self) -> None:
+        (self.root / ".git" / "info").mkdir(exist_ok=True)
+        (self.root / ".git" / "info" / "attributes").write_text("blog/** gage-history\n", encoding="utf-8")
+        _, _, err = self.scope("blog", "--mark", "read")
+        self.assertIn("blog/x.md reads as history, not read: another attributes file overrides", err)
+
+    def test_a_successful_write_warns_of_nothing(self) -> None:
+        code, _, err = self.scope("blog", "--mark", "read")
+        self.assertEqual((code, err), (0, ""))
+
+    def test_user_file(self) -> None:
+        target = self.root / "user-attrs"
+        with mock.patch.object(repo, "user_attributes_file", return_value=target):
+            code, out, _ = self.scope("**/blog/**", "--mark", "read", "--user")
+        self.assertEqual(code, 0)
+        self.assertIn("**/blog/** -gage-history -gage-ignore", target.read_text(encoding="utf-8"))
+
+    def test_a_broken_block_is_refused_and_the_file_kept(self) -> None:
+        broken = "a binary\n" + attrfile.BEGIN + "\nmine text\n"
+        (self.root / ".gitattributes").write_text(broken, encoding="utf-8")
+        code, _, err = self.scope("blog", "--mark", "read")
+        self.assertEqual(code, 2)
+        self.assertIn("no `# gage: end`", err)
+        self.assertEqual((self.root / ".gitattributes").read_text(encoding="utf-8"), broken)
+
+    def test_crlf_file_keeps_its_endings(self) -> None:
+        (self.root / ".gitattributes").write_bytes(b"*.png binary\r\n")
+        self.assertEqual(self.scope("blog", "--mark", "read")[0], 0)
+        data = (self.root / ".gitattributes").read_bytes()
+        self.assertTrue(data.startswith(b"*.png binary\r\n\r\n# gage: begin"))
+        self.assertNotIn(b"\r\r", data)
+        self.assertEqual(data.count(b"\n"), data.count(b"\r\n"))
+
+    def test_symlinked_gitattributes_is_refused_since_git_ignores_it(self) -> None:
+        real = self.root / "attrs.real"
+        real.write_bytes(b"*.png binary\n")
+        (self.root / ".gitattributes").unlink()
+        (self.root / ".gitattributes").symlink_to(real)
+        code, _, err = self.scope("blog", "--mark", "read")
+        self.assertEqual(code, 2)
+        self.assertIn("symbolic link", err)
+        self.assertEqual(real.read_bytes(), b"*.png binary\n")
+
+    def test_a_new_file_is_readable_by_others(self) -> None:
+        (self.root / ".gitattributes").unlink()
+        old = os.umask(0o022)
+        try:
+            self.scope("blog", "--mark", "read")
+        finally:
+            os.umask(old)
+        self.assertEqual((self.root / ".gitattributes").stat().st_mode & 0o777, 0o644)
+
+    def test_root_and_missing_paths(self) -> None:
+        self.scope(".", "--mark", "read")
+        self.assertIn("\n** ", (self.root / ".gitattributes").read_text(encoding="utf-8"))
+        code, _, err = self.scope("nope", "--mark", "read")
+        self.assertEqual(code, 2)
+        self.assertIn("does not exist", err)
+        self.assertEqual(self.scope("not-yet/*/**", "--mark", "ignore")[0], 0)
+
+    def test_unwritable_file_reports_without_a_traceback(self) -> None:
+        with mock.patch.object(cli, "_save", side_effect=cli.UsageError("cannot write x: Permission denied")):
+            code, _, err = self.scope("blog", "--mark", "read")
+        self.assertEqual((code, "Permission denied" in err), (2, True))
+
+    def test_user_names_without_a_slash_are_refused(self) -> None:
+        with mock.patch.object(repo, "user_attributes_file", return_value=self.root / "u"):
+            code, _, err = self.scope("blog", "--mark", "read", "--user")
+        self.assertEqual(code, 2)
+        self.assertIn("**/blog/**", err)
+
+    def test_edit_accepts_and_declines(self) -> None:
+        class Tty(io.StringIO):
+            def isatty(self) -> bool:
+                return True
+
+        def choose(rows):  # noqa: ANN001, ANN202
+            next(r for r in rows if r.path == "blog/").choice = "read"
+            return True
+
+        def edit(confirmed: bool) -> tuple[int, str]:
+            out, err = Tty(), io.StringIO()
+            with mock.patch("sys.stdin.isatty", return_value=True), redirect_stdout(out), redirect_stderr(err), \
+                    mock.patch.object(cli.picker, "pick_curses", choose), \
+                    mock.patch.object(cli.picker, "pick_prompt", choose), \
+                    mock.patch.object(cli, "_confirm", return_value=confirmed):
+                code = cli.main(["scope", "--edit", "--root", str(self.root)])
+            return code, err.getvalue()
+
+        self.assertEqual(edit(False)[0], 3)
+        self.assertEqual((self.root / ".gitattributes").read_text(encoding="utf-8"), "*.png binary\n")
+        self.assertEqual(edit(True), (0, ""))
+        self.assertIn("blog/** -gage-history -gage-ignore", (self.root / ".gitattributes").read_text(encoding="utf-8"))
+
+    def test_awkward_names_mark_exactly_themselves_in_git(self) -> None:
+        names = ["back\\slash.md", "!bang.md", "[draft].md", "sp ace.md", "#hash.md", "star*.md"]
+        self.commit({n: "x\n" for n in names} | {"backslash.md": "x\n", "d.md": "x\n"})
+        for n in names:
+            with self.subTest(name=n):
+                code, _, err = self.scope(n, "--mark", "ignore")
+                self.assertEqual((code, err), (0, ""))
+        got = repo.attributes(self.root, names + ["backslash.md", "d.md"], ("gage-ignore",))
+        self.assertEqual({k for k, v in got.items() if v["gage-ignore"] == "set"}, set(names))
+
+    def test_a_non_utf8_file_shows_its_diff_on_any_python(self) -> None:
+        (self.root / ".gitattributes").write_bytes(b"# caf\xe9\n*.png binary\n")
+        run = subprocess.run([sys.executable, str(Path(cli.__file__).parents[1] / "gage.py"), "scope", "blog",
+                              "--mark", "read", "--dry-run", "--root", str(self.root)],
+                             capture_output=True, env={**os.environ, "PYTHONIOENCODING": "utf-8:strict"})
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn(b"Dry run", run.stdout)
+
+    def test_a_change_made_while_choosing_is_not_overwritten(self) -> None:
+        def meddle(_: str) -> bool:
+            (self.root / ".gitattributes").write_text("*.png binary\n*.jpg binary\n", encoding="utf-8")
+            return True
+        args = mock.Mock(dry_run=False)
+        with mock.patch.object(cli, "_confirm", meddle), redirect_stdout(io.StringIO()):
+            with self.assertRaises(cli.UsageError):
+                cli._write_attrs(args, self.root, self.root / ".gitattributes", {"blog/**": "read"}, set(), ask=True)
+        self.assertEqual((self.root / ".gitattributes").read_text(encoding="utf-8"), "*.png binary\n*.jpg binary\n")
+
+    @unittest.skipIf(os.geteuid() == 0, "root writes anywhere")
+    def test_an_unwritable_directory_is_reported_not_raised(self) -> None:
+        (self.root / ".gitattributes").unlink()
+        self.root.chmod(0o555)
+        try:
+            code, _, err = self.scope("blog", "--mark", "read")
+        finally:
+            self.root.chmod(0o755)
+        self.assertEqual(code, 2)
+        self.assertIn("cannot write", err)
+        self.assertEqual([p.name for p in self.root.glob(".gage-*")], [])
+
+    def test_a_glob_is_written_as_typed(self) -> None:
+        code, _, err = self.scope("docs/*/", "--mark", "ignore")
+        self.assertEqual(code, 2)
+        self.assertIn("matches no file in git", err)
+        for bad in ("/docs/*", "../*.md"):
+            with self.subTest(glob=bad):
+                self.assertIn("relative to the repository", self.scope(bad, "--mark", "ignore")[2])
+        self.assertEqual(self.scope("docs/*/x.md", "--mark", "ignore")[0], 0)
+        self.assertIn("docs/*/x.md gage-ignore", (self.root / ".gitattributes").read_text(encoding="utf-8"))
+
+    def test_usage_errors(self) -> None:
+        self.assertEqual(self.scope("--edit", "blog")[0], 2)
+        self.assertEqual(self.scope("blog", "--mark", "read", "--history")[0], 2)
+        self.assertEqual(self.scope("--mark", "read")[0], 2)
+        self.assertEqual(self.scope("--dry-run")[0], 2)
+        with mock.patch("sys.stdin.isatty", return_value=False):
+            code, _, err = self.scope("--edit")
+        self.assertEqual(code, 2)
+        self.assertIn("--mark", err)
 
 
 class AttributesFallbackTest(TempRepo):

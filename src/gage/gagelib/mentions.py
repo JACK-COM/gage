@@ -17,14 +17,10 @@ from dataclasses import dataclass
 
 # Extensions that make a span a file path rather than a dotted name (`os.path` is a name,
 # `config.yml` a path). A closed list on purpose: an open `\.\w+$` reads `os.path` as a file.
-FILE_EXTS = frozenset("""
-py pyi js mjs cjs jsx ts tsx vue rb rake go java kt kts swift c h cc cpp hpp rs php cs
-css scss sass less html htm md mdx markdown rst txt json yml yaml toml ini cfg conf env
-sh bash zsh fish sql xml lock gradle plist csv tsv svg png jpg jpeg gif webp ico erb haml
-""".split())
-BARE_FILES = frozenset("Makefile Dockerfile Gemfile Rakefile Procfile Brewfile Vagrantfile".split())
+FILE_EXTS = frozenset(["py", "pyi", "js", "mjs", "cjs", "jsx", "ts", "tsx", "vue", "rb", "rake", "go", "java", "kt", "kts", "swift", "c", "h", "cc", "cpp", "hpp", "rs", "php", "cs", "css", "scss", "sass", "less", "html", "htm", "md", "mdx", "markdown", "rst", "txt", "json", "yml", "yaml", "toml", "ini", "cfg", "conf", "env", "sh", "bash", "zsh", "fish", "sql", "xml", "lock", "gradle", "plist", "csv", "tsv", "svg", "png", "jpg", "jpeg", "gif", "webp", "ico", "erb", "haml"])
+BARE_FILES = frozenset(["Makefile", "Dockerfile", "Gemfile", "Rakefile", "Procfile", "Brewfile", "Vagrantfile"])
 # Last segments that make a dotted span a host name, never code.
-TLDS = frozenset("com org net io dev ai app co uk us edu gov info biz me".split())
+TLDS = frozenset(["com", "org", "net", "io", "dev", "ai", "app", "co", "uk", "us", "edu", "gov", "info", "biz", "me"])
 
 IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
 NAME = re.compile(rf"^{IDENT}(?:(?:\.|::|#){IDENT})*(?:\(\))?$")

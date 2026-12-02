@@ -14,7 +14,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import audit, mentions as mentions_mod, repo, resolve, scope
+from . import audit, repo, resolve, scope
+from . import mentions as mentions_mod
 
 
 @dataclass(frozen=True)

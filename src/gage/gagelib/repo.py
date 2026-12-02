@@ -189,6 +189,16 @@ def attributes(root: Path, paths: Iterable[str], names: tuple[str, ...],
     return states
 
 
+def user_attributes_file(root: Path) -> Path:
+    """The attributes file git reads for every repository of this user: core.attributesFile
+    when set, else $XDG_CONFIG_HOME/git/attributes, else ~/.config/git/attributes."""
+    out = _git(root, "config", "--path", "--get", "core.attributesFile", ok=(0, 1)).decode().strip()
+    if out:
+        return Path(out).expanduser()
+    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(base) / "git" / "attributes"
+
+
 def resolve_rev(root: Path, rev: str) -> str:
     """A commit's full hash."""
     try:
