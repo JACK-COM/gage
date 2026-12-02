@@ -590,11 +590,11 @@ class RuntimeBuiltTest(TempRepo):
 
     def test_a_called_name_is_never_live_by_a_file_name(self) -> None:
         self.commit({"lib/api.py": "def test():\n    pass\n", "lib/test/data.py": "x = 1\n", "docs/a.md": "ok\n"}, "one")
-        self.commit({"lib/api.py": "x = 2\n", "docs/a.md": "Run `test()`.\n"}, "two")
+        self.commit({"lib/api.py": "x = 2\n", "docs/a.md": "Run `test()`; see `lib.test`.\n"}, "two")
         out = io.StringIO()
         with redirect_stdout(out), redirect_stderr(io.StringIO()):
             cli.main(["audit", "--all", "--json", "--root", str(self.root)])
-        self.assertEqual([f["kind"] for f in json.loads(out.getvalue())["findings"]], ["removed-name"])
+        self.assertIn("removed-name", [f["kind"] for f in json.loads(out.getvalue())["findings"]])
 
     def test_deleting_a_latex_doc_tree_removes_no_name(self) -> None:
         self.commit({"Doc/api.tex": "\\funcdesc{old_helper}\n", "app/x.py": "x = 1\n", "docs/a.md": "ok\n"}, "one")

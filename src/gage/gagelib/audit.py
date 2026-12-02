@@ -86,8 +86,10 @@ def gather(root: Path, tracked: list[str], found: list[mentions_mod.Mention],
     want = resolve.words(found)
     present = repo.present(root, want, exclude=CODE_ONLY, rev=rev)
     # A module can live only as a file or directory name (`turtledemo/sorting_animate.py`).
-    # Only an uncalled name: `test()` is a function, whatever `test/` holds.
-    present |= resolve.words([m for m in found if not m.text.endswith(")")]) & stems(tracked)
+    # Only an uncalled name: `test()` is a function, whatever `test/` holds, and a word any
+    # called mention holds gets no credit, since `present` is shared by every mention.
+    called = resolve.words([m for m in found if m.text.endswith(")")])
+    present |= (resolve.words([m for m in found if not m.text.endswith(")")]) - called) & stems(tracked)
     in_code = repo.present(root, resolve.path_texts(found), exclude=CODE_ONLY, whole_word=False, rev=rev)
     subject = found if history_for is None else history_for
     removed = repo.removals(root, resolve.words(subject) - present, exclude=OWN_CODE, rev=rev)
