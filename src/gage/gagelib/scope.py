@@ -7,8 +7,9 @@ from fnmatch import fnmatchcase
 
 DOC_SUFFIXES = (".md", ".mdx", ".markdown")
 # Globs that keep documentation out of the code a mention is checked against: a name
-# found only in other docs is still a name the code does not have.
-DOC_GLOBS = tuple(f"**/*{s}" for s in DOC_SUFFIXES) + tuple(f"*{s}" for s in DOC_SUFFIXES)
+# found only in other docs is still a name the code does not have. `:(glob)**/` matches
+# the top level too. Other prose formats (.rst, .txt) still count as code until Gage reads them.
+DOC_GLOBS = tuple(f"**/*{s}" for s in DOC_SUFFIXES)
 
 
 @dataclass(frozen=True)
@@ -31,7 +32,7 @@ def docs(tracked: list[str], scope: Scope) -> list[str]:
     roots = tuple(p.removeprefix("./").rstrip("/") or "." for p in scope.paths)
     out = []
     for path in tracked:
-        if not path.endswith(DOC_SUFFIXES):
+        if not path.lower().endswith(DOC_SUFFIXES):
             continue
         if roots and "." not in roots and not _under(path, roots):
             continue

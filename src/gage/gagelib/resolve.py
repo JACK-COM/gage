@@ -9,7 +9,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from .mentions import Mention
-from .repo import Change
+from .model import Change, Facts
 
 DRIFTED = ("removed-name", "removed-path")
 
@@ -34,7 +34,7 @@ def words(mentions: Iterable[Mention]) -> set[str]:
 
 def path_texts(mentions: Iterable[Mention]) -> set[str]:
     """Path mentions as written, searched as plain text: a path the code names as a string
-    (`augur.json`) is a runtime file, not a missing one."""
+    (`app.json`) is a runtime file, not a missing one."""
     return {m.text.rstrip("/").removeprefix("./") for m in mentions if m.kind == "path"}
 
 
@@ -44,10 +44,15 @@ def splits(name: str) -> list[tuple[str, str]]:
     return [(name[:i + 1], name[i + 1:]) for i, c in enumerate(name) if c == "_" and 0 < i < len(name) - 1]
 
 
-def assemblable(name: str, prefixes: set[str], suffixes: set[str]) -> bool:
-    """True when some prefix of `name` appears in the code as text and the rest as a word,
-    so the name may be built at runtime (an f-string, a format call) rather than gone."""
-    return any(pre in prefixes and rest in suffixes for pre, rest in splits(name))
+def literal_forms(prefix: str) -> list[str]:
+    """How a prefix looks when code builds a name from it: opening a string or template
+    (`"tool_`, `'tool_`, `` `tool_ ``) or followed by a placeholder (`tool_{`, `tool_%`,
+    `tool_$`). A bare `tool_` inside another identifier is not evidence."""
+    return [f'"{prefix}', f"'{prefix}", f"`{prefix}", f"{prefix}{{", f"{prefix}%", f"{prefix}$"]
+
+
+def assemblable(name: str, literal_prefixes: set[str], suffixes: set[str]) -> bool:
+    return any(pre in literal_prefixes and rest in suffixes for pre, rest in splits(name))
 
 
 def _dirs(files: set[str]) -> set[str]:
@@ -68,6 +73,11 @@ def _matches(path: str, cands: tuple[str, str]) -> bool:
     return any(path == c or path.endswith("/" + c) for c in cands)
 
 
+def _within(path: str, cands: tuple[str, str]) -> bool:
+    """`path` is inside a directory a candidate names."""
+    return any(("/" + path).find("/" + c + "/") != -1 for c in cands)
+
+
 def path_live(m: Mention, files: set[str], dirs: set[str], in_code: set[str]) -> bool:
     cands = _candidates(m)
     if cands[0] in in_code:
@@ -75,30 +85,34 @@ def path_live(m: Mention, files: set[str], dirs: set[str], in_code: set[str]) ->
     return any(_matches(f, cands) for f in files) or any(_matches(d, cands) for d in dirs)
 
 
-def resolve(mentions: list[Mention], tracked: list[str], present: set[str], in_code: set[str],
-            removed: dict[str, Change], path_history: list[tuple[str, Change]],
-            prefixes: set[str] | None = None, suffixes: set[str] | None = None) -> list[Finding]:
-    """Every mention that is not live, classified by what history says about it."""
+def dead_paths(mentions: Iterable[Mention], tracked: list[str], in_code: set[str]) -> list[Mention]:
     files = set(tracked)
     dirs = _dirs(files)
-    prefixes, suffixes = prefixes or set(), suffixes or set()
+    return [m for m in mentions if m.kind == "path" and not path_live(m, files, dirs, in_code)]
+
+
+def resolve(mentions: list[Mention], facts: Facts) -> list[Finding]:
+    """Every mention that is not live, classified by what history says about it."""
+    files = set(facts.tracked)
+    dirs = _dirs(files)
     out = []
     for m in mentions:
         if m.kind == "path":
-            if path_live(m, files, dirs, in_code):
+            if path_live(m, files, dirs, facts.in_code):
                 continue
             cands = _candidates(m)
-            hit = next((c for old, c in path_history if _matches(old, cands)), None)
+            hit = next((c for old, c in facts.path_history
+                        if _matches(old, cands) or _within(old, cands)), None)
             out.append(Finding(m, "removed-path" if hit else "unknown-path", m.text, hit))
             continue
-        gone = [s for s in m.segments if s not in present]
+        gone = [s for s in m.segments if s not in facts.present]
         if not gone:
             continue
-        drifted = next((s for s in gone if s in removed), None)
-        if drifted and assemblable(drifted, prefixes, suffixes):
-            out.append(Finding(m, "generated-name", drifted, removed[drifted]))
+        drifted = next((s for s in gone if s in facts.removed), None)
+        if drifted and assemblable(drifted, facts.literal_prefixes, facts.suffixes):
+            out.append(Finding(m, "generated-name", drifted, facts.removed[drifted]))
         elif drifted:
-            out.append(Finding(m, "removed-name", drifted, removed[drifted]))
+            out.append(Finding(m, "removed-name", drifted, facts.removed[drifted]))
         else:
             out.append(Finding(m, "unknown-name", gone[0]))
     return out

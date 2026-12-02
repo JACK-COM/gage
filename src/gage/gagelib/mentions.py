@@ -1,9 +1,14 @@
 """What a document says about the code: the code names and file paths it mentions, with
 where it mentions them. Pure: text in, mentions out.
 
-Only code-shaped text is judged. A plain lowercase word in backticks (`true`, `main`) or a
-bare capital word (`HOME`) could be a value, a command or an environment variable, so it
-is never reported dead; precision on the first run is what makes a team keep the tool.
+Only code-shaped text is judged. A plain lowercase word in backticks (`true`, `main`), a
+bare capital word (`HOME`) or a domain (`example.com`) could be a value, a command, an
+environment variable or a host, so it is never reported; precision on the first run is
+what makes a team keep the tool.
+
+Names match by segment, not by qualified path: `RetryPolicy.max_retries` is live when
+both segments occur somewhere in the code, together or not. That trades recall for a
+check that needs no parser and works in any language.
 """
 from __future__ import annotations
 
@@ -18,12 +23,18 @@ css scss sass less html htm md mdx markdown rst txt json yml yaml toml ini cfg c
 sh bash zsh fish sql xml lock gradle plist csv tsv svg png jpg jpeg gif webp ico erb haml
 """.split())
 BARE_FILES = frozenset("Makefile Dockerfile Gemfile Rakefile Procfile Brewfile Vagrantfile".split())
+# Last segments that make a dotted span a host name, never code.
+TLDS = frozenset("com org net io dev ai app co uk us edu gov info biz me".split())
 
 IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
 NAME = re.compile(rf"^{IDENT}(?:(?:\.|::|#){IDENT})*(?:\(\))?$")
 SEGMENT_SPLIT = re.compile(r"\.|::|#")
-SPAN = re.compile(r"(`+)(.+?)\1")
-FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
+SPAN = re.compile(r"(`+)(.+?)(?<!`)\1(?!`)")
+FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+LINE_SUFFIX = re.compile(r":\d+(?::\d+)?$")
+# A product name spelled as a file (`Node.js`, `Vue.js`): a capitalised stem before a
+# script extension, which a repository path almost never has.
+PRODUCT = re.compile(r"^[A-Z][A-Za-z0-9]*\.(?:js|ts)$")
 # Prose tokens worth judging under --noisy: dotted, snake_case or camelCase only.
 NOISY = re.compile(rf"(?<![\w`/.-])({IDENT}(?:(?:\.|::){IDENT})+|[a-z0-9]+_[a-z0-9_]+|[a-z]+[A-Z][A-Za-z0-9]*)(?:\(\))?(?![\w`/-])")
 
@@ -32,7 +43,7 @@ NOISY = re.compile(rf"(?<![\w`/.-])({IDENT}(?:(?:\.|::){IDENT})+|[a-z0-9]+_[a-z0
 class Mention:
     doc: str          # repository-relative path of the document
     line: int         # 1-based
-    text: str         # the span as written, without backticks
+    text: str         # the span as written, without backticks or a :line suffix
     kind: str         # "name" or "path"
     noisy: bool = False
 
@@ -47,7 +58,10 @@ class Mention:
 def code_shaped(name: str) -> bool:
     """A name worth judging: qualified, snake_case, camelCase, PascalCase, or a call."""
     core = name.removesuffix("()")
-    if name.endswith("()") or SEGMENT_SPLIT.search(core):
+    parts = SEGMENT_SPLIT.split(core)
+    if len(parts) > 1:
+        return parts[-1].lower() not in TLDS
+    if name.endswith("()"):
         return True
     if core.replace("_", "").isupper():
         return False  # an environment variable as often as a constant; never judged alone
@@ -56,13 +70,17 @@ def code_shaped(name: str) -> bool:
 
 def classify(span: str) -> str | None:
     """"path", "name" or None for a span that is neither (a command, a value, a URL)."""
-    s = span.strip()
+    s = LINE_SUFFIX.sub("", span.strip())
     if not s or any(c in s for c in " \t*?[]{}<>$=~\"'") or "://" in s or s.startswith(("-", "/")):
         return None
     tail = s.rstrip("/").rsplit("/", 1)[-1]
     ext = tail.rsplit(".", 1)[-1].lower() if "." in tail else ""
-    if "/" in s or ext in FILE_EXTS or tail in BARE_FILES:
-        return "path" if s.strip("./") else None
+    if PRODUCT.match(s):
+        return None
+    if ext in FILE_EXTS or tail in BARE_FILES or ("/" in s and s.endswith("/") and s.strip("./")):
+        return "path"
+    if "/" in s:
+        return None  # `and/or`, `docs/guide`: a slash alone does not make a path
     if NAME.match(s) and code_shaped(s):
         return "name"
     return None
@@ -70,26 +88,32 @@ def classify(span: str) -> str | None:
 
 def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
     """Mentions in a markdown document, skipping fenced code blocks: a fence holds
-    examples, and an example may name a thing that only exists in the example."""
+    examples, and an example may name a thing that only exists in the example. Fences
+    follow CommonMark: the closer uses the opener's character, is at least as long, and
+    carries no info string; a backtick opener whose info string holds a backtick is not
+    a fence."""
     out: list[Mention] = []
-    fence: str | None = None
-    for n, line in enumerate(text.splitlines(), 1):
+    fence: tuple[str, int] | None = None
+    for n, line in enumerate(text.split("\n"), 1):
         m = FENCE.match(line)
         if m:
-            marker = m.group(1)
+            marker, info = m.group(1), m.group(2)
             if fence is None:
-                fence = marker[0] * 3
-            elif marker.startswith(fence):
+                if not (marker[0] == "`" and "`" in info):
+                    fence = (marker[0], len(marker))
+                    continue
+            elif marker[0] == fence[0] and len(marker) >= fence[1] and not info.strip():
                 fence = None
-            continue
+                continue
         if fence:
             continue
         for span in SPAN.finditer(line):
             kind = classify(span.group(2))
             if kind:
-                out.append(Mention(doc, n, span.group(2).strip(), kind))
+                out.append(Mention(doc, n, LINE_SUFFIX.sub("", span.group(2).strip()), kind))
         if noisy:
             prose = SPAN.sub(" ", re.sub(r"\]\([^)]*\)|https?://\S+", " ", line))
             for tok in NOISY.finditer(prose):
-                out.append(Mention(doc, n, tok.group(0), "name", noisy=True))
+                if code_shaped(tok.group(0)):
+                    out.append(Mention(doc, n, tok.group(0), "name", noisy=True))
     return out

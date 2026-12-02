@@ -1,28 +1,65 @@
 """The git adapter: the only module that runs git. Everything else takes plain data, so
-the engine runs on fixture repositories in tests."""
+the engine runs on fixture repositories in tests.
+
+Every call scrubs the caller's GIT_* environment. Inside a git hook, git exports
+GIT_INDEX_FILE and GIT_DIR; a child git inheriting them reads or writes the outer
+repository's index whatever `-C` says, which corrupts a commit in progress."""
 from __future__ import annotations
 
+import os
 import re
 import subprocess
-import tempfile
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Generator, Iterable
+
 from pathlib import Path
+
+from .model import Change
 
 
 class RepoError(RuntimeError):
     """Git refused or is missing; the message is fit to print."""
 
 
-def _git(root: Path | None, *args: str, ok: tuple[int, ...] = (0,)) -> bytes:
-    cmd = ["git", *(["-C", str(root)] if root else []), *args]
+def clean_env() -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["LC_ALL"] = "C"
+    return env
+
+
+def _cmd(root: Path | None, args: tuple[str, ...]) -> list[str]:
+    return ["git", "-c", "core.quotePath=false", *(["-C", str(root)] if root else []), *args]
+
+
+def _git(root: Path | None, *args: str, ok: tuple[int, ...] = (0,), stdin: str | None = None) -> bytes:
     try:
-        run = subprocess.run(cmd, capture_output=True)
+        run = subprocess.run(_cmd(root, args), capture_output=True, env=clean_env(),
+                             input=stdin.encode("utf-8") if stdin is not None else None)
     except FileNotFoundError as e:
         raise RepoError("git is not installed or not on PATH") from e
     if run.returncode not in ok:
         raise RepoError(run.stderr.decode("utf-8", "replace").strip() or f"git {args[0]} failed")
     return run.stdout
+
+
+def _stream(root: Path, *args: str) -> Generator[str, None, None]:
+    """Lines of a long git output, read as they come instead of buffered whole."""
+    try:
+        proc = subprocess.Popen(_cmd(root, args), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                env=clean_env())
+    except FileNotFoundError as e:
+        raise RepoError("git is not installed or not on PATH") from e
+    assert proc.stdout is not None
+    try:
+        for raw in proc.stdout:
+            yield raw.decode("utf-8", "replace").rstrip("\n")
+    finally:
+        proc.stdout.close()
+        err = ""
+        if proc.stderr:
+            err = proc.stderr.read().decode("utf-8", "replace").strip()
+            proc.stderr.close()
+        if proc.wait() not in (0, -13) and err:  # -13: we stopped reading early (SIGPIPE)
+            raise RepoError(err)
 
 
 def find_root(start: Path) -> Path:
@@ -41,37 +78,36 @@ def tracked(root: Path) -> list[str]:
     return [p for p in out.decode("utf-8", "replace").split("\0") if p]
 
 
-def present(root: Path, words: Iterable[str], exclude: Iterable[str], whole_word: bool = True) -> set[str]:
-    """Which of `words` occur in any tracked text file outside the `exclude` globs, as
-    whole words or (for paths) as plain text. One `git grep` pass whatever the number of
-    words, so cost follows the size of the code, not the number of mentions."""
-    words = sorted(set(words))
-    if not words:
-        return set()
-    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as f:
-        f.write("\n".join(words) + "\n")
-        patterns = f.name
-    try:
-        flags = ["-I", "-h", "-o", "-F", "-f", patterns] + (["-w"] if whole_word else [])
-        out = _git(root, "grep", *flags, *_pathspec(exclude), ok=(0, 1))
-    finally:
-        Path(patterns).unlink(missing_ok=True)
-    found = set(out.decode("utf-8", "replace").splitlines())
-    return found & set(words)
-
-
 def _pathspec(exclude: Iterable[str]) -> list[str]:
     return ["--", "."] + [f":(exclude,glob){g}" for g in exclude]
 
 
-@dataclass(frozen=True)
-class Change:
-    sha: str
-    date: str
-    renamed_to: str | None = None
+def present(root: Path, words: Iterable[str], exclude: Iterable[str], whole_word: bool = True) -> set[str]:
+    """Which of `words` occur in any tracked text file outside the `exclude` globs, as
+    whole words or as plain text. `git grep -o` reports one match per position, so a
+    pattern that only ever occurs inside a longer one is missed on the first pass; each
+    later pass searches only what is still missing, until a pass finds nothing new."""
+    pending = set(words)
+    found: set[str] = set()
+    while pending:
+        flags = ["-I", "-h", "-o", "-F", "-f", "-"] + (["-w"] if whole_word else [])
+        out = _git(root, "grep", *flags, *_pathspec(exclude), ok=(0, 1),
+                   stdin="\n".join(sorted(pending)) + "\n")
+        hits = set(out.decode("utf-8", "replace").split("\n")) & pending
+        if not hits:
+            break
+        found |= hits
+        pending -= hits
+    return found
 
 
 CHUNK = 150  # words per pickaxe regex; keeps the alternation well inside regex limits
+WORD = re.compile(r"[A-Za-z0-9_]+")
+
+
+def _ere(word: str) -> str:
+    """Escape for git's POSIX ERE; Python's re.escape emits escapes ERE leaves undefined."""
+    return re.sub(r"([.^$*+?()\[\]{}|\\])", r"\\\1", word)
 
 
 def removals(root: Path, words: Iterable[str], exclude: Iterable[str]) -> dict[str, Change]:
@@ -81,33 +117,49 @@ def removals(root: Path, words: Iterable[str], exclude: Iterable[str]) -> dict[s
     pending = sorted(set(words))
     found: dict[str, Change] = {}
     for i in range(0, len(pending), CHUNK):
-        chunk = pending[i:i + CHUNK]
-        alt = "|".join(re.escape(w) for w in chunk)
-        out = _git(root, "log", "--format=%x00%H %cs", "-p", "--no-color", "-G", f"({alt})",
-                   *_pathspec(exclude))
-        rx = {w: re.compile(rf"(?<![A-Za-z0-9_]){re.escape(w)}(?![A-Za-z0-9_])") for w in chunk}
+        chunk = set(pending[i:i + CHUNK])
+        alt = "|".join(_ere(w) for w in sorted(chunk))
         sha = date = ""
-        for line in out.decode("utf-8", "replace").splitlines():
+        in_hunk = False
+        lines = _stream(root, "log", "--format=%x00%H %cs", "-p", "-U0", "--no-color", "--no-textconv",
+                        "--no-ext-diff", "--no-show-signature", "-G", f"({alt})", *_pathspec(exclude))
+        for line in lines:
             if line.startswith("\0"):
                 sha, date = line[1:].split(" ", 1)
-            elif line.startswith("-") and not line.startswith("---"):
-                for w, r in rx.items():
-                    if w not in found and r.search(line):
-                        found[w] = Change(sha, date)
+                in_hunk = False
+            elif line.startswith("diff --git"):
+                in_hunk = False
+            elif line.startswith("@@"):
+                in_hunk = True
+            elif in_hunk and line.startswith("-"):
+                for w in set(WORD.findall(line)) & chunk:
+                    found[w] = Change(sha, date)
+                    chunk.discard(w)
+                if not chunk:
+                    break
+        lines.close()  # stops git now when the chunk resolved early, not at garbage collection
     return found
 
 
 def path_changes(root: Path) -> list[tuple[str, Change]]:
-    """Every deleted or renamed path in history, newest first: (old path, change)."""
-    out = _git(root, "log", "--format=%x00%H %cs", "--diff-filter=DR", "--name-status", "-M")
+    """Every deleted or renamed path in history, newest first: (old path, change).
+    Read with -z, so a path holding a space, quote or non-ASCII letter arrives verbatim."""
+    out = _git(root, "log", "--format=%x01%H %cs", "--diff-filter=DR", "--name-status", "-M", "-z")
     rows: list[tuple[str, Change]] = []
     sha = date = ""
-    for line in out.decode("utf-8", "replace").splitlines():
-        if line.startswith("\0"):
-            sha, date = line[1:].split(" ", 1)
-        elif line.startswith("D\t"):
-            rows.append((line[2:], Change(sha, date)))
-        elif line.startswith("R"):
-            _, old, new = line.split("\t")
-            rows.append((old, Change(sha, date, renamed_to=new)))
+    tokens = out.decode("utf-8", "replace").split("\0")
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i].lstrip("\n")
+        if tok.startswith("\x01"):
+            sha, date = tok[1:].split(" ", 1)
+            i += 1
+        elif tok.startswith("D") and i + 1 < len(tokens):
+            rows.append((tokens[i + 1], Change(sha, date)))
+            i += 2
+        elif tok.startswith("R") and i + 2 < len(tokens):
+            rows.append((tokens[i + 1], Change(sha, date, renamed_to=tokens[i + 2])))
+            i += 3
+        else:
+            i += 1
     return rows

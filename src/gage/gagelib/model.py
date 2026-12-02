@@ -1,0 +1,25 @@
+"""Plain data shared across modules, with no behaviour and no imports from the rest of
+Gage, so the pure modules never pull in the git adapter."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class Change:
+    """The commit that removed a name, or deleted or renamed a path."""
+    sha: str
+    date: str
+    renamed_to: str | None = None
+
+
+@dataclass(frozen=True)
+class Facts:
+    """What the repository says about a set of mentions; everything `resolve` needs."""
+    tracked: list[str]
+    present: set[str]                      # name segments the code has as whole words
+    in_code: set[str]                      # path mentions the code names as text
+    removed: dict[str, Change]             # absent segments, with the commit that removed them
+    path_history: list[tuple[str, Change]] = field(default_factory=list)
+    literal_prefixes: set[str] = field(default_factory=set)  # prefixes seen in a string or format
+    suffixes: set[str] = field(default_factory=set)          # the rest of a split, present as a word

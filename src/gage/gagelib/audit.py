@@ -1,5 +1,6 @@
-"""`gage audit`: scope, mentions, presence, history, resolve. The composition only; each
-step is its own module, and `check` reuses every one of them."""
+"""`gage audit`: read the docs, gather what the repository says about their mentions,
+classify. Each step is its own function so `check` can gather facts for a diff's mentions
+and reuse the rest."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -7,6 +8,9 @@ from pathlib import Path
 
 from . import mentions as mentions_mod
 from . import repo, resolve, scope
+from .model import Facts
+
+CODE_ONLY = scope.DOC_GLOBS  # the code a mention is checked against excludes every doc
 
 
 @dataclass(frozen=True)
@@ -16,6 +20,7 @@ class AuditResult:
     mentions: list[mentions_mod.Mention]
     findings: list[resolve.Finding]
     unreadable: list[str]
+    skipped: list[str]
 
 
 def plan(root: Path, sel: scope.Scope) -> tuple[list[str], list[str]]:
@@ -24,28 +29,43 @@ def plan(root: Path, sel: scope.Scope) -> tuple[list[str], list[str]]:
     return tracked, scope.docs(tracked, sel)
 
 
-def run(root: Path, sel: scope.Scope, noisy: bool = False) -> AuditResult:
-    tracked, docs = plan(root, sel)
+def read_docs(root: Path, docs: list[str], noisy: bool) -> tuple[list[mentions_mod.Mention], list[str], list[str]]:
+    """(mentions, unreadable, skipped). A symlinked doc can point outside the repository,
+    so it is skipped and named, never followed."""
     found: list[mentions_mod.Mention] = []
-    unreadable = []
+    unreadable, skipped = [], []
     for doc in docs:
+        path = root / doc
+        if path.is_symlink():
+            skipped.append(doc)
+            continue
         try:
-            text = (root / doc).read_text(encoding="utf-8")
+            text = path.read_text(encoding="utf-8-sig")
         except (OSError, UnicodeDecodeError):
             unreadable.append(doc)
             continue
         found.extend(mentions_mod.extract(doc, text, noisy=noisy))
-    code_only = scope.DOC_GLOBS
+    return found, unreadable, skipped
+
+
+def gather(root: Path, tracked: list[str], found: list[mentions_mod.Mention]) -> Facts:
+    """Everything `resolve` needs about these mentions, from the code and its history.
+    History is read only for what the code lacks today, so its cost follows the drift."""
     want = resolve.words(found)
-    present = repo.present(root, want, exclude=code_only)
-    in_code = repo.present(root, resolve.path_texts(found), exclude=code_only, whole_word=False)
-    # History is read only for what the code lacks today, so its cost follows the drift,
-    # not the size of the docs.
-    removed = repo.removals(root, want - present, exclude=code_only)
-    paths_gone = [m for m in found if m.kind == "path"]
-    history = repo.path_changes(root) if paths_gone else []
+    present = repo.present(root, want, exclude=CODE_ONLY)
+    in_code = repo.present(root, resolve.path_texts(found), exclude=CODE_ONLY, whole_word=False)
+    removed = repo.removals(root, want - present, exclude=CODE_ONLY)
+    history = repo.path_changes(root) if resolve.dead_paths(found, tracked, in_code) else []
     parts = [p for name in removed for p in resolve.splits(name)]
-    prefixes = repo.present(root, {pre for pre, _ in parts}, exclude=code_only, whole_word=False)
-    suffixes = repo.present(root, {rest for _, rest in parts}, exclude=code_only)
-    findings = resolve.resolve(found, tracked, present, in_code, removed, history, prefixes, suffixes)
-    return AuditResult(root, docs, found, findings, unreadable)
+    forms = {form: pre for pre, _ in parts for form in resolve.literal_forms(pre)}
+    seen = repo.present(root, forms, exclude=CODE_ONLY, whole_word=False)
+    suffixes = repo.present(root, {rest for _, rest in parts}, exclude=CODE_ONLY)
+    return Facts(tracked, present, in_code, removed, history, {forms[f] for f in seen}, suffixes)
+
+
+def run(root: Path, sel: scope.Scope, noisy: bool = False,
+        planned: tuple[list[str], list[str]] | None = None) -> AuditResult:
+    tracked, docs = planned or plan(root, sel)
+    found, unreadable, skipped = read_docs(root, docs, noisy)
+    findings = resolve.resolve(found, gather(root, tracked, found))
+    return AuditResult(root, docs, found, findings, unreadable, skipped)

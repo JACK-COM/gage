@@ -1,12 +1,18 @@
 """A small synthetic repository with planted drift: the positive control for `selftest`
 and the tests. Its history has two commits. The first holds code the docs describe; the
-second removes a name, renames a function and a file, and deletes a file, leaving the docs
-behind. Every finding Gage must report is listed below, and anything else it reports is a
-false positive. Nothing here is copied from a real project."""
+second removes a name, renames a function and a file, deletes a file and a directory, and
+leaves the docs behind. Every finding Gage must report is listed below, and anything else
+it reports is a false positive. Nothing here is copied from a real project.
+
+This module runs git itself, as test support, through the same scrubbed environment as
+`repo`, with hooks and user config off, so it never touches a repository it runs inside."""
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
+
+from .repo import clean_env
 
 DOCS = {
     "README.md": (
@@ -20,10 +26,13 @@ DOCS = {
         "# Guide\n\n"
         "Set `RetryPolicy.max_retries` before restarting.\n"
         "The old uploader is `src/legacy_upload.py`; helpers are in `src/old_name.py`.\n"
-        "The policy is in `../src/retry.py`; hosts fire `before_agent_start`; tools include `tool_run`.\n\n"
+        "The policy is in `../src/retry.py`; jobs fire `before_job_start`; tools include `tool_run`.\n"
+        "Users load through `get_user`; reports lived in `reports/`.\n\n"
+        "````markdown\n"
         "```python\n"
-        "policy.example_only_name = 1  # `example_only_name` inside a fence is not judged\n"
-        "```\n\n"
+        "`example_only_name` inside a fence is not judged\n"
+        "```\n"
+        "````\n\n"
         "With --noisy, prose like retry_limit and staleHelper gets read too.\n"
     ),
     "i18n/fr/guide.md": "Utilisez `RetryPolicy.max_retries` avant de redemarrer.\n",
@@ -37,6 +46,8 @@ BEFORE = {
     "src/old_name.py": "def helper_one():\n    return 1\n\ndef helper_two():\n    return 2\n",
     "src/settings.py": "SETTINGS_FILE = 'app.json'\n",
     "src/tools.py": "tool_run = 1\n",
+    "src/users.py": "def get_user(uid):\n    return uid\n",
+    "reports/weekly.py": "def weekly():\n    return []\n",
     "config/app.yml": "database:\n  pool_size: 5\n",
 }
 
@@ -44,8 +55,11 @@ AFTER = {
     "src/retry.py": BEFORE["src/retry.py"].replace("max_retries", "retry_limit"),
     "src/accounts.ts": "export function connectedAccounts() { return [] }\n",
     "src/tools.py": "verb = 'run'\nname = f'tool_{verb}'\n",
+    # `get_` and `user` both remain, but never as a string or template prefix, so
+    # `get_user` must stay certain drift: the negative control for the runtime test.
+    "src/users.py": "def get_name(user):\n    return user\n",
 }
-DELETED = ("src/legacy_upload.py",)
+DELETED = ("src/legacy_upload.py", "reports/weekly.py")
 RENAMED = {"src/old_name.py": "src/new_name.py"}
 
 EXPECTED_DRIFT = {
@@ -53,19 +67,23 @@ EXPECTED_DRIFT = {
     ("docs/guide.md", "RetryPolicy.max_retries"),
     ("docs/guide.md", "src/legacy_upload.py"),
     ("docs/guide.md", "src/old_name.py"),
+    ("docs/guide.md", "get_user"),
+    ("docs/guide.md", "reports/"),
     ("i18n/fr/guide.md", "RetryPolicy.max_retries"),
 }
 EXPECTED_UNKNOWN = {
     ("README.md", "config/missing.yml"),
-    ("docs/guide.md", "before_agent_start"),
+    ("docs/guide.md", "before_job_start"),
 }
 EXPECTED_GENERATED = {("docs/guide.md", "tool_run")}
 EXPECTED_NOISY = {("docs/guide.md", "staleHelper")}
 
 
 def _git(root: Path, *args: str) -> None:
-    env = ["-c", "user.name=gage", "-c", "user.email=gage@example.invalid", "-c", "commit.gpgsign=false"]
-    subprocess.run(["git", "-C", str(root), *env, *args], check=True, capture_output=True)
+    env = {**clean_env(), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    conf = ["-c", "user.name=gage", "-c", "user.email=gage@example.invalid",
+            "-c", "commit.gpgsign=false", "-c", f"core.hooksPath={os.devnull}"]
+    subprocess.run(["git", "-C", str(root), *conf, *args], check=True, capture_output=True, env=env)
 
 
 def _write(root: Path, files: dict[str, str]) -> None:

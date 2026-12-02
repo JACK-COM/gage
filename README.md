@@ -11,7 +11,7 @@ Drifted: the code had it, the docs still say it: 2
   docs/upload.md:8  `src/legacy_upload.py`  deleted in 81bd04a77 (2026-02-11)
 
 Never in this repository: another system's name, or a typo: 1
-  docs/hosts.md:22  `before_agent_start`  was never in this repository
+  docs/hosts.md:22  `before_job_start`  was never in this repository
 ```
 
 Gage needs no annotations and keeps no index. It works from what git already records: the names the code holds today, and the commits that removed the rest.
@@ -22,22 +22,27 @@ Gage needs no annotations and keeps no index. It works from what git already rec
 - **Possibly built at runtime.** A name that left the code as a literal while its parts remain, such as `tool_run` when the code now builds `f"tool_{verb}"`. Check these by hand.
 - **Never in this repository.** A name or path no commit ever held: another system's API, a user's config file, or a typo. Gage reports it and never blocks on it.
 
-Gage judges only code-shaped text: a qualified name (`Policy.backoff`), snake_case, camelCase, PascalCase, a call (`backoff()`) or a file path. A plain word in backticks, an environment variable, a command, a URL and anything inside a fenced code block are left alone. `--noisy` also judges unmarked names in prose, in a section of its own.
+Gage judges only code-shaped text: a qualified name (`Policy.backoff`), snake_case, camelCase, PascalCase, a call (`backoff()`) or a file path with a known extension or a trailing slash. A plain word in backticks, an environment variable, a command, a URL, a host name and anything inside a fenced code block are left alone. `--noisy` also judges unmarked names in prose, in a section of its own.
+
+Names match by segment: `RetryPolicy.max_retries` counts as present when both `RetryPolicy` and `max_retries` occur in the code, together or apart. That keeps Gage free of language parsers, and it means a name moved to another class reads as present.
 
 ## Usage
 
 ```
 gage audit [paths ...] [--only GLOB] [--exclude GLOB] [--noisy] [--json] [--plan] [--all]
+           [--fail-on-drift] [--root DIR]
 gage selftest
 ```
 
-With no paths, `gage audit` finds the repository root from the current directory and reads every tracked Markdown file. A whole-repository run asks before it starts when it would read more than 200 docs, and without a terminal attached it needs `--all`. `--plan` prints how many docs a run would read, then stops. `--exclude 'i18n/**'` leaves localized files out, and `--only 'i18n/**'` audits nothing else.
+With no paths, `gage audit` finds the repository root from the current directory, or from `--root`, and reads every tracked Markdown and MDX file. Without a terminal attached, a whole-repository run needs `--all` at any size; at a terminal it asks first when it would read more than 200 docs. `--plan` prints how many docs a run would read, then stops. `--exclude 'i18n/**'` leaves localized files out, and `--only 'i18n/**'` audits nothing else.
+
+`audit` exits 0 whether or not it finds drift; `--fail-on-drift` makes drift exit 1. A usage or repository error exits 2, and declining the confirmation exits 3.
 
 `gage selftest` builds a small repository with planted drift and fails if Gage misses any of it or reports anything else.
 
 ## Requirements
 
-Python 3.11 or later and git. Gage reads tracked files only, through `git ls-files`, `git grep` and `git log`.
+Python 3.11 or later and git. Gage reads only tracked files: the docs from the working tree, so uncommitted edits count, and the code through `git grep` and `git log`. It ignores any `GIT_*` variables it inherits, so it is safe to run inside a git hook.
 
 ## Status
 
