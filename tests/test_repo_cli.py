@@ -643,10 +643,12 @@ class RuntimeBuiltTest(TempRepo):
     def test_a_gitignored_nested_repository_is_named(self) -> None:
         self.commit({".gitignore": "/api/\n", "docs/a.md": "ok\n"}, "one")
         subprocess.run(["git", "init", "-q", str(self.root / "api")], check=True)
+        (self.root / ".gitignore").write_text("/api/\n/ws/\n")
+        subprocess.run(["git", "init", "-q", str(self.root / "ws" / "proj")], check=True)
         err = io.StringIO()
         with redirect_stdout(io.StringIO()), redirect_stderr(err):
             cli.main(["audit", "--all", "--root", str(self.root)])
-        self.assertIn("leaves out 1 nested repository (api/)", err.getvalue())
+        self.assertIn("leaves out 2 nested repositories (api/, ws/proj/)", err.getvalue())
 
     def test_help_review_prints_and_text_output_points_to_it(self) -> None:
         out = io.StringIO()

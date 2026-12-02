@@ -206,8 +206,27 @@ def ignored_repositories(root: Path) -> list[str]:
     holding its projects): their code is invisible here, so names only they hold read as
     never seen or as drift."""
     out = _git(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
-    dirs = [d for d in out.decode("utf-8", "replace").split("\0") if d.endswith("/")]
-    return [d for d in dirs if (root / d / ".git").exists()]
+    found: list[str] = []
+    for d in (d for d in out.decode("utf-8", "replace").split("\0") if d.endswith("/")):
+        found += _repositories_in(root / d, d, depth=2)
+    return found
+
+
+# Ignored trees that hold dependencies or build output, never a project of the workspace.
+_NOT_PROJECTS = frozenset({"node_modules", ".venv", "venv", "__pycache__", "build", "dist", "target", ".cache"})
+
+
+def _repositories_in(path: Path, rel: str, depth: int) -> list[str]:
+    """`rel` if it is a git repository, else those below it within `depth` directories."""
+    if (path / ".git").exists():
+        return [rel]
+    if depth == 0 or path.name in _NOT_PROJECTS:
+        return []
+    try:
+        subs = sorted(e.name for e in os.scandir(path) if e.is_dir(follow_symlinks=False))
+    except OSError:
+        return []
+    return [r for s in subs for r in _repositories_in(path / s, f"{rel}{s}/", depth - 1)]
 
 
 def _climbs(path: str) -> bool:

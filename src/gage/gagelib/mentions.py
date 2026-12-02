@@ -53,10 +53,12 @@ PRODUCT = re.compile(r"^[A-Z][A-Za-z0-9]*\.(?:js|ts)$")
 # line's drift is shown for a person to check rather than blocking, the cost the rule accepts.
 SPAN_MARK = "\x01"  # where a blanked code span began; no reader treats it as markup
 # A present-tense form is also a plural noun ("selective renames" in a plan), so it is a
-# cue only with an object after it: "Renames `X`", "removes the", "drops support".
+# cue only with an object after it: "Renames `X`", "removes unused `x`", "drops these".
 REMOVAL = re.compile(r"\b(?:remove|removed|removing|removal|deleted|dropped|retired|renamed|replaced"
                      r"|superseded|no longer (?:exists?|supported|available))\b"
-                     r"|\b(?:removes|deletes|drops|renames|replaces)\b(?=\s+(?:[`\x01]|the\b|its\b|a\b|an\b|all\b|support\b))",
+                     r"|\b(?:removes|deletes|drops|renames|replaces)\b"
+                     # an object: a code span within three words ("removes unused `x`"), or a determiner
+                     r"(?=\s+(?:[\w-]+:?\s+){0,3}[`\x01]|\s+(?:the|its|a|an|all|support|this|these|those|that)\b)",
                      re.IGNORECASE)
 SUCCESSOR = re.compile(r"\bin favou?r of\b|\breplaced (?:by|with)\b|\bto\b|\buse\b|->|\u2192", re.IGNORECASE)
 # A heading holding a removal word ("## Removed deprecated features") makes its whole

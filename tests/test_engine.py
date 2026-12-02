@@ -87,6 +87,9 @@ class RemovalNoteTest(unittest.TestCase):
         "| <pre>x</pre> | Renamed to `v2_x` |": set(),
         "Renames `old_x` to `new_y`.": {"old_x"},
         "Phase 4: selective renames (`v_ne`) fold into the `v_max` cleanup.": set(),
+        "This PR removes unused `rm_a`.": {"rm_a"},
+        "Removes two helpers: `rm_b`.": {"rm_b"},
+        "Drops some `rm_c`.": {"rm_c"},
         # Loose on purpose: these mark a live name, which costs nothing, since a live name
         # yields no finding and marked drift is still reported.
         "`X_a` is not removed.": {"X_a"},

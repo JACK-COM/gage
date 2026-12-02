@@ -204,7 +204,7 @@ def history_rule(path: str) -> str | None:
     if HISTORY_FILE.fullmatch(stem) or (not dirs and ROOT_HISTORY_FILE.fullmatch(stem)):
         return f"a changelog by its name, {name}"
     hit = next((d for d in dirs if d.lower() in HISTORY_DIRS), None)
-    return f"under a {hit}/ directory" if hit else None
+    return f"under {'an' if hit[0] in 'aeiou' else 'a'} {hit}/ directory" if hit else None
 
 
 def history(path: str) -> bool:
