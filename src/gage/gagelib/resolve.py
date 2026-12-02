@@ -40,7 +40,7 @@ def path_texts(mentions: Iterable[Mention]) -> set[str]:
 
 def splits(name: str) -> list[tuple[str, str]]:
     """Ways a snake_case name could be assembled at runtime from a literal prefix and a
-    word: `locket_audit` from `locket_` and `audit`."""
+    word: `tool_run` from `tool_` and `run`."""
     return [(name[:i + 1], name[i + 1:]) for i, c in enumerate(name) if c == "_" and 0 < i < len(name) - 1]
 
 
