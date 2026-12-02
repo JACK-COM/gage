@@ -3,6 +3,7 @@ Run from the repo root:  python3 -m unittest discover -s tests -t ."""
 from __future__ import annotations
 
 import sys
+import re
 import tempfile
 import time
 import unittest
@@ -184,7 +185,7 @@ class ResolveTest(unittest.TestCase):
             removed={"gone_name": ch, "tool_run": ch},
             path_history=[("src/old.py", Change("def4567890", "2026-01-03", renamed_to="src/new.py")),
                           ("old_dir/x.py", ch)],
-            literal_prefixes={"tool_"}, suffixes={"run"},
+            built={"tool_run"},
         )
         found = resolve.resolve(
             [m("live_name"), m("gone_name"), m("never_name"), m("tool_run"), m("src/a.py", "path"),
@@ -202,17 +203,26 @@ class ResolveTest(unittest.TestCase):
         facts = Facts(tracked=["src/a.py"], present=set(), in_code=set(), removed={},
                       path_history=[("deploy/chart/values.yaml", ch), ("docs/notes.toml", ch),
                                     ("tasks.toml", ch), ("ops/deep/chart/x.yaml", ch)],
-                      literal_prefixes=set(), suffixes=set())
+                      built=set())
         got = {(f.mention.text, f.kind) for f in resolve.resolve(
             [m("values.yaml"), m("notes.toml"), m("tasks.toml"), m("chart/"), m("deploy/chart/values.yaml")], facts)}
         self.assertEqual(got, {("values.yaml", "ambiguous-path"), ("notes.toml", "removed-path"),
                                ("tasks.toml", "removed-path"), ("chart/", "ambiguous-path"),
                                ("deploy/chart/values.yaml", "removed-path")})
 
-    def test_literal_forms_need_a_string_or_placeholder(self) -> None:
-        self.assertIn('"tool_', resolve.literal_forms("tool_"))
-        self.assertIn("tool_{", resolve.literal_forms("tool_"))
-        self.assertNotIn("tool_", resolve.literal_forms("tool_"))
+    def test_only_a_template_that_can_produce_the_name_counts(self) -> None:
+        code = ("perm = \"get_%s_permissions\" % kind\nif name.startswith(\"get_\"): pass\n"
+                "tool = f'tool_{verb}'\nlabel = \"app_\" + kind\nx = \"_run_%s\" % y\n")
+        pre = {"get_", "tool_", "app_", "run_"}
+        found = [m.group(0) for m in re.finditer(resolve.template_pattern(pre), code)]
+        shapes = resolve.templates(found, pre)
+        self.assertEqual(shapes, {"get_": {"_permissions"}, "tool_": {""}, "app_": {"*"}})
+        words = {"user", "run", "requests_total", "storage_class"}
+        self.assertTrue(resolve.assemblable("get_user_permissions", shapes, words))
+        self.assertFalse(resolve.assemblable("get_storage_class", shapes, words))  # Django f72f420f17
+        self.assertTrue(resolve.assemblable("tool_run", shapes, words))
+        self.assertTrue(resolve.assemblable("app_requests_total", shapes, words))
+        self.assertFalse(resolve.assemblable("run_fast", shapes, words | {"fast"}))  # `_run_%s` builds _run_
 
 
 class AuditFixtureTest(unittest.TestCase):

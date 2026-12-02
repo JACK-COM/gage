@@ -7,6 +7,7 @@ the caller supplies every fact."""
 from __future__ import annotations
 
 import posixpath
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
@@ -72,17 +73,67 @@ def splits(name: str) -> list[tuple[str, str]]:
     return [(name[:i + 1], name[i + 1:]) for i, c in enumerate(name) if c == "_" and 0 < i < len(name) - 1]
 
 
-def literal_forms(prefix: str) -> list[str]:
-    """How a prefix looks when code builds a name from it: opening a string (`"tool_`,
-    `'tool_`) or followed by a placeholder (`tool_{`, `tool_%`, `tool_$`). A bare `tool_`
-    inside another identifier is not evidence, and neither is a backtick before it: a
-    template literal that builds a name carries `${`, while a docstring's ``tool_x``
-    literal would otherwise read as one."""
-    return [f'"{prefix}', f"'{prefix}", f"{prefix}{{", f"{prefix}%", f"{prefix}$"]
+# A placeholder a template fills: printf (`%s`, `%(x)s`), format and f-string (`{x}`),
+# JavaScript template (`${x}`) and shell (`$x`).
+PLACEHOLDER = r"(?:%\(\w*\)[sdr]|%[sdr]|\{[^{}\"'\n]*\}|\$\{[^}\n]*\}|\$\w+)"
 
 
-def assemblable(name: str, literal_prefixes: set[str], suffixes: set[str]) -> bool:
-    return any(pre in literal_prefixes and rest in suffixes for pre, rest in splits(name))
+def template_pattern(prefixes: Iterable[str]) -> str:
+    """A PCRE matching each way code builds a name from one of `prefixes`: the prefix
+    straight before a placeholder, with any fixed tail and the closing quote
+    (`get_%s_permissions"`), or a quoted prefix joined with `+` (`"tool_" + verb`). A bare
+    `"get_"` in a comparison builds nothing, and neither does `_get_%s`."""
+    alt = "|".join(re.escape(p) for p in sorted(prefixes, key=len, reverse=True))
+    return (rf"(?<![\w])(?:{alt}){PLACEHOLDER}\w*[\"'`]?"
+            rf"|([\"'])(?:{alt})\1\s*\+")
+
+
+def templates(matches: Iterable[str], prefixes: Iterable[str]) -> dict[str, set[str]]:
+    """Each prefix's template tails from `template_pattern`'s matches: the fixed text after
+    the placeholder (`_permissions`), "" where the placeholder ends the name, or "*" where
+    the name runs on past what a match shows (a `+`, a second placeholder)."""
+    ordered = sorted(prefixes, key=len, reverse=True)
+    out: dict[str, set[str]] = {}
+    for raw in matches:
+        concat = raw[:1] in "\"'"
+        text = raw[1:] if concat else raw
+        pre = next((p for p in ordered if text.startswith(p)), None)
+        if pre is None:
+            continue
+        if concat:
+            out.setdefault(pre, set()).add("*")
+            continue
+        rest = re.sub(rf"^{PLACEHOLDER}", "", text[len(pre):])
+        closed = rest[-1:] != "" and rest[-1] in "\"'`"
+        out.setdefault(pre, set()).add(rest[:-1] if closed else "*")
+    return out
+
+
+def fills(name: str, built: dict[str, set[str]]) -> list[str]:
+    """The words a template would have to fill to produce `name`: `user` for
+    `get_user_permissions` from `get_%s_permissions"`."""
+    out = []
+    for pre, rest in splits(name):
+        for tail in built.get(pre, ()):
+            if tail == "*" or tail == "":
+                out.append(rest)
+            elif rest.endswith(tail) and len(rest) > len(tail):
+                out.append(rest[:-len(tail)])
+    return out
+
+
+def joins(name: str) -> list[tuple[str, ...]]:
+    """Ways `name` splits at underscores into two or three literals a library joins with
+    `_`, as Prometheus joins a namespace, a subsystem and a name."""
+    cuts = [i for i, c in enumerate(name) if c == "_" and 0 < i < len(name) - 1]
+    out: list[tuple[str, ...]] = [(name[:i], name[i + 1:]) for i in cuts]
+    out += [(name[:i], name[i + 1:j], name[j + 1:]) for i in cuts for j in cuts if j > i + 1]
+    return out
+
+
+def assemblable(name: str, built: dict[str, set[str]], words: set[str]) -> bool:
+    """Whether a template in the code can produce `name` from a word the code holds."""
+    return any(w in words for w in fills(name, built))
 
 
 CONTAINERS = ("src", "lib", "packages", "crates", "pkg", "modules")
@@ -196,7 +247,7 @@ def resolve(mentions: list[Mention], facts: Facts) -> list[Finding]:
         if not gone:
             continue
         drifted = next((s for s in gone if s in facts.removed), None)
-        if drifted and assemblable(drifted, facts.literal_prefixes, facts.suffixes):
+        if drifted and drifted in facts.built:
             out.append(Finding(m, "generated-name", drifted, facts.removed[drifted]))
         elif drifted and m.text in facts.foreign and not m.noted:
             out.append(Finding(m, "foreign-name", drifted, facts.removed[drifted]))
@@ -204,7 +255,7 @@ def resolve(mentions: list[Mention], facts: Facts) -> list[Finding]:
             out.append(Finding(m, "removed-name", drifted, facts.removed[drifted]))
         elif "." in m.text and m.text.split(".", 1)[0] in facts.packages:
             out.append(Finding(m, "unknown-own", gone[0]))
-        elif assemblable(gone[0], facts.literal_prefixes, facts.suffixes):
+        elif gone[0] in facts.built:
             # Never a literal anywhere, but the code builds it from a prefix and a word
             # that remain (a metric from a namespace and a name): probably live.
             out.append(Finding(m, "unknown-built", gone[0]))

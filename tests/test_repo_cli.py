@@ -546,6 +546,30 @@ class UnknownAndFormatTest(TempRepo):
         self.assertNotIn("No drift found", out)
 
 
+class RuntimeBuiltTest(TempRepo):
+    """Only a template that can produce a name, or literals a library joins, mark it built."""
+
+    def test_a_bare_prefix_literal_no_longer_excuses_a_removal(self) -> None:
+        self.commit({"app/files.py": "def get_storage_class():\n    pass\n\nstorage_class = 1\n",
+                     "app/perms.py": "def f(kind, name):\n    if name.startswith(\"get_\"):\n"
+                                     "        return \"get_%s_permissions\" % kind\n",
+                     "docs/a.md": "Call `get_storage_class()`.\n"}, "one")
+        self.commit({"app/files.py": "storage_class = 1\n"}, "drop")
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            code = cli.main(["check", "HEAD~1..HEAD", "--root", str(self.root)])
+        self.assertEqual(code, 1, out.getvalue())
+
+    def test_joined_literals_mark_a_never_seen_metric_built(self) -> None:
+        self.commit({"app/metrics.go": 'var c = Opts{Namespace: "acme", Subsystem: "queue", Name: "jobs_total"}\n',
+                     "docs/a.md": "Watch `acme_queue_jobs_total` and `acme_queue_lost_total`.\n"}, "one")
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            cli.main(["audit", "--all", "--json", "--root", str(self.root)])
+        kinds = {f["text"]: f["kind"] for f in json.loads(out.getvalue())["findings"]}
+        self.assertEqual(kinds, {"acme_queue_jobs_total": "unknown-built", "acme_queue_lost_total": "unknown-name"})
+
+
 class ForeignQualifierTest(TempRepo):
     """A lowercase qualifier naming no file that held the removed segment is another
     project's module: a person checks it. One that names such a file, or a class, blocks."""

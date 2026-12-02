@@ -76,14 +76,31 @@ def gather(root: Path, tracked: list[str], found: list[mentions_mod.Mention],
     history = repo.path_changes(root, rev) if resolve.dead_paths(subject, tracked, in_code) else []
     # Names the code lacks, removed or never seen, may still be built at runtime from parts.
     never = resolve.words(subject) - present - set(removed)
-    parts = [p for name in (*removed, *never) for p in resolve.splits(name)]
-    forms = {form: pre for pre, _ in parts for form in resolve.literal_forms(pre)}
-    seen = repo.present(root, forms, exclude=CODE_ONLY, whole_word=False, rev=rev)
-    suffixes = repo.present(root, {rest for _, rest in parts}, exclude=CODE_ONLY, rev=rev)
     dead = [resolve.bare_path(m) for m in resolve.dead_paths(found, tracked, in_code)]
     packages = resolve.packages(tracked)
-    return Facts(tracked, present, in_code, removed, history, {forms[f] for f in seen}, suffixes,
+    return Facts(tracked, present, in_code, removed, history, built(root, {*removed, *never}, rev, frozenset(never)),
                  packages, repo.ignored(root, dead), foreign(root, subject, removed, packages))
+
+
+def built(root: Path, names: set[str], rev: str | None, never: frozenset[str] = frozenset()) -> set[str]:
+    """Which of `names` a template in the code at `rev` can produce from a word the code
+    holds, or, for the `never` names no commit ever held whole, which split into literals a
+    library joins with `_`. A removed name was once a literal, so two quoted pieces that
+    happen to exist (`"get"`, `"storage_class"`) say nothing about it."""
+    prefixes = {pre for name in names for pre, _ in resolve.splits(name)}
+    if not prefixes:
+        return set()
+    shapes = resolve.templates(repo.matches(root, prefixes, rev, CODE_ONLY), prefixes)
+    needed = {w for name in names for w in resolve.fills(name, shapes)}
+    words = repo.present(root, needed, exclude=CODE_ONLY, rev=rev) if needed else set()
+    out = {name for name in names if resolve.assemblable(name, shapes, words)}
+    # Pieces a library joins with `_` (a metric's namespace, subsystem and name), each an
+    # exact quoted literal: `"tempo"`, `"distributor"`, `"attributes_truncated_total"`.
+    rest = {name: resolve.joins(name) for name in (names & never) - out}
+    quoted = {f"{q}{p}{q}" for js in rest.values() for j in js for p in j for q in "\"'"}
+    held = repo.present(root, quoted, exclude=CODE_ONLY, whole_word=False, rev=rev) if quoted else set()
+    lit = {h[1:-1] for h in held}
+    return out | {name for name, js in rest.items() if any(all(p in lit for p in j) for j in js)}
 
 
 def foreign(root: Path, mentions: list[Mention], removed: dict[str, Change], packages: set[str]) -> set[str]:

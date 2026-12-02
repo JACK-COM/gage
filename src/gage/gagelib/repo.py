@@ -335,6 +335,23 @@ def _grep_any(root: Path, words: list[str], whole_word: bool, rev: str | None,
 WORD = re.compile(r"[A-Za-z0-9_]+")
 
 
+def matches(root: Path, prefixes: Iterable[str], rev: str | None, exclude: Iterable[str]) -> list[str]:
+    """Every text in tracked files outside `exclude` that builds a name from one of
+    `prefixes` (see `resolve.template_pattern`). Without PCRE, a prefix straight before
+    `{`, `%` or `$` counts as an open template: looser, never silent."""
+    from . import resolve  # resolve owns the template grammar; it imports nothing from here
+    words = sorted(prefixes)
+    out: list[str] = []
+    if _has_pcre(root):
+        for batch in _batches(words):
+            raw = _git(root, "grep", "-I", "-h", "-o", "-P", "-e", resolve.template_pattern(batch),
+                       *_at(rev), *_pathspec(exclude), ok=(0, 1))
+            out += raw.decode("utf-8", "replace").splitlines()
+        return out
+    forms = {f"{p}{c}": p for p in words for c in "{%$"}
+    return [f"{forms[f]}{{}}" for f in present(root, forms, exclude, whole_word=False, rev=rev)]
+
+
 @lru_cache(maxsize=4096)
 def _holders(root: Path, word: str, rev: str, exclude: tuple[str, ...]) -> tuple[str, ...]:
     out = _git(root, "grep", "-I", "-l", "-w", "-F", "-e", word, rev, *_pathspec(exclude), ok=(0, 1))

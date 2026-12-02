@@ -69,18 +69,12 @@ def _introduced(findings: list[resolve.Finding], present_head: set[str], root: P
 
 
 def _maybe_built(findings: set[resolve.Finding], root: Path, head: str) -> set[resolve.Finding]:
-    """Removed names the code at `head` may still build at runtime: a string or template
-    prefix plus a word that remain. Tested here directly, since a staged removal is not in
+    """Removed names the code at `head` may still build at runtime: a template that can
+    produce the name from a word that remains. Tested here directly, since a staged removal is not in
     history yet and so never reaches `resolve`'s runtime test."""
     names = [f for f in findings if f.mention.kind == "name"]
-    parts = [p for f in names for p in resolve.splits(f.missing)]
-    if not parts:
-        return set()
-    forms = {form: pre for pre, _ in parts for form in resolve.literal_forms(pre)}
-    seen = repo.present(root, forms, exclude=audit.CODE_ONLY, whole_word=False, rev=head)
-    suffixes = repo.present(root, {rest for _, rest in parts}, exclude=audit.CODE_ONLY, rev=head)
-    prefixes = {forms[f] for f in seen}
-    return {f for f in names if resolve.assemblable(f.missing, prefixes, suffixes)}
+    can = audit.built(root, {f.missing for f in names}, head)
+    return {f for f in names if f.missing in can}
 
 
 def _kept_on_rewrite(root: Path, base: str, base_files: set[str], candidates: list[resolve.Finding],

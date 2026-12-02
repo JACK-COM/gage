@@ -21,8 +21,7 @@ class Facts:
     in_code: set[str]                      # path mentions the code names as text
     removed: dict[str, Change]             # absent segments, with the commit that removed them
     path_history: list[tuple[str, Change]] = field(default_factory=list)
-    literal_prefixes: set[str] = field(default_factory=set)  # prefixes seen in a string or format
-    suffixes: set[str] = field(default_factory=set)          # the rest of a split, present as a word
+    built: set[str] = field(default_factory=set)             # absent names a template in the code can produce
     packages: set[str] = field(default_factory=set)          # the repository's own top-level package names
     ignored: set[str] = field(default_factory=set)           # dead path mentions .gitignore excludes
     foreign: set[str] = field(default_factory=set)           # dotted names whose drift is a namesake's
