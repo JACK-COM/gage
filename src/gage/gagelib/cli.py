@@ -23,6 +23,7 @@ from . import (
     repo,
     report,
     resolve,
+    review,
     scope,
 )
 from .cliutil import UsageError, confirm, repo_paths
@@ -60,6 +61,8 @@ def cmd_audit(a: argparse.Namespace) -> int:
             return 3
     result = audit.run(root, sel, noisy=a.noisy, planned=planned)
     print(report.as_json(result) if a.json else report.text(result, unknown=a.unknown))
+    if result.findings and not a.json:
+        print(f"\n{review.FOOTER}")
     drifted = any(f.certain for f in result.findings)
     return 1 if a.fail_on_drift and drifted else 0
 
@@ -92,7 +95,14 @@ def cmd_check(a: argparse.Namespace) -> int:
         raise UsageError(f"cannot check {a.range!r}: {e}") from e
     result = check.run(root, base, head, _selector(a, root))
     print(report.check_json(result) if a.json else report.check_text(result))
+    if result.flags and not a.json:
+        print(f"\n{review.FOOTER}")
     return 1 if any(fl.blocking for fl in result.flags) else 0
+
+
+def cmd_help(a: argparse.Namespace) -> int:
+    print(review.TEXT)
+    return 0
 
 
 def cmd_selftest(_: argparse.Namespace) -> int:
@@ -187,6 +197,7 @@ examples:
   gage scope blog/ --mark read        read a directory the built-in rules leave out
   gage scope --edit                   choose what to read in a list
   gage selftest                       an offline smoke check of the install
+  gage help review                    for an agent: turn findings into a review
 
 `gage <command> -h` has that command's flags. The guide:
 https://github.com/JACK-COM/homebrew-panoply/blob/main/docs/gage/README.md"""
@@ -337,6 +348,9 @@ def parser() -> argparse.ArgumentParser:
         "selftest", help="offline smoke check: a built-in repository with planted drift"
     )
     s.set_defaults(fn=cmd_selftest)
+    h = sub.add_parser("help", help="guidance on a topic: review (turning findings into a review)")
+    h.add_argument("topic", choices=("review",))
+    h.set_defaults(fn=cmd_help)
     return p
 
 

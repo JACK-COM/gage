@@ -640,6 +640,21 @@ class RuntimeBuiltTest(TempRepo):
             repo.SERIAL_FIRST, repo.MIN_CHUNK, repo.MAX_WALKERS = saved
         self.assertEqual(set(serial), set(words))
 
+    def test_help_review_prints_and_text_output_points_to_it(self) -> None:
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(cli.main(["help", "review"]), 0)
+        self.assertIn("1. Prove the run can see drift", out.getvalue())
+        self.commit({"app/x.py": "def gone():\n    pass\n", "docs/a.md": "ok\n"}, "one")
+        self.commit({"app/x.py": "x = 1\n", "docs/a.md": "Call `gone()`.\n"}, "two")
+        text, js = io.StringIO(), io.StringIO()
+        with redirect_stdout(text), redirect_stderr(io.StringIO()):
+            cli.main(["audit", "--all", "--root", str(self.root)])
+        with redirect_stdout(js), redirect_stderr(io.StringIO()):
+            cli.main(["audit", "--all", "--json", "--root", str(self.root)])
+        self.assertTrue(text.getvalue().rstrip().endswith("gage help review` turns these findings into a review."))
+        json.loads(js.getvalue())  # the footer never enters JSON
+
     def test_joined_pieces_must_share_a_file(self) -> None:
         self.commit({"app/a.py": 'd = {"user": 1}\n', "app/b.py": 'e = {"count": 2}\n',
                      "docs/a.md": "See `user_count`.\n"}, "one")
