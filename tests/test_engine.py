@@ -221,7 +221,10 @@ class AuditFixtureTest(unittest.TestCase):
             r = audit.run(fixture.build(Path(d)), scope.Scope(), noisy=True)
         pick = lambda keep: {(f.mention.doc, f.mention.text) for f in r.findings if keep(f)}  # noqa: E731
         self.assertEqual(pick(lambda f: f.certain), fixture.EXPECTED_DRIFT)
-        self.assertEqual(pick(lambda f: f.kind.startswith("unknown") and not f.mention.noisy), fixture.EXPECTED_UNKNOWN)
+        self.assertEqual(pick(lambda f: f.kind in ("unknown-name", "unknown-path") and not f.mention.noisy),
+                         fixture.EXPECTED_UNKNOWN)
+        self.assertEqual(pick(lambda f: f.kind == "unknown-built"), fixture.EXPECTED_ASSEMBLED)
+        self.assertEqual(pick(lambda f: f.kind == "unknown-in-tree"), fixture.EXPECTED_IN_TREE)
         self.assertEqual(pick(lambda f: f.kind == "generated-name"), fixture.EXPECTED_GENERATED)
         self.assertEqual(pick(lambda f: f.mention.noisy), fixture.EXPECTED_NOISY)
         renamed = [f for f in r.findings if f.mention.text == "src/old_name.py"]

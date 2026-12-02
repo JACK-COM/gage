@@ -19,8 +19,12 @@ formula="$tap/Formula/gage.rb"
 src="$repo/src/gage"
 [[ -f "$formula" ]] || { echo "no formula at $formula; set PANOPLY_TAP" >&2; exit 1; }
 
+# The tap may carry someone's unrelated work in progress (a guide edit); only the formula
+# and the index must be clean, and the release commits the formula alone.
+[[ -z "$(git -C "$repo" status --porcelain)" ]] || { echo "$repo has uncommitted changes" >&2; exit 1; }
+[[ -z "$(git -C "$tap" status --porcelain -- Formula/gage.rb)" ]] || { echo "$formula has uncommitted changes" >&2; exit 1; }
+git -C "$tap" diff --cached --quiet || { echo "$tap has staged changes" >&2; exit 1; }
 for r in "$repo" "$tap"; do
-  [[ -z "$(git -C "$r" status --porcelain)" ]] || { echo "$r has uncommitted changes" >&2; exit 1; }
   [[ "$(git -C "$r" branch --show-current)" == main ]] || { echo "$r is not on main" >&2; exit 1; }
   git -C "$r" pull -q --ff-only
 done
@@ -53,9 +57,9 @@ sha="$(shasum -a 256 "$tarball" | cut -d' ' -f1)"
 
 sed -i.bak -E "s|^  url \".*\"|  url \"$url\"|; s|^  sha256 \".*\"|  sha256 \"$sha\"|" "$formula" && rm "$formula.bak"
 grep -q "v$version.tar.gz" "$formula" && grep -q "$sha" "$formula" || { echo "formula not updated" >&2; exit 1; }
-git -C "$tap" commit -qam "feat: updates Gage to $version
+git -C "$tap" commit -q -m "feat: updates Gage to $version
 
-- Points the formula at the v$version tarball"
+- Points the formula at the v$version tarball" -- Formula/gage.rb
 git -C "$tap" push -q origin main
 
 echo "released $version ($sha)"

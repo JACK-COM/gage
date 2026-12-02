@@ -8,6 +8,10 @@ from fnmatch import fnmatchcase
 from typing import Literal
 
 DOC_SUFFIXES = (".md", ".mdx", ".markdown")
+# Doc formats Gage does not read yet; a run names how many it passed over, so a clean
+# result over them is never mistaken for a checked one.
+UNREAD_SUFFIXES = (".rst", ".adoc", ".asciidoc")
+
 # Globs that keep documentation out of the code a mention is checked against: a name
 # found only in other docs is still a name the code does not have. `:(glob)**/` matches
 # the top level too. Other prose formats (.rst, .txt) still count as code until Gage reads them.
@@ -70,7 +74,7 @@ def history_rule(path: str) -> str | None:
     """The built-in rule that makes `path` a history document, fit to print, or None: a
     changelog-like file name, or a file under a release-notes, changelog or blog directory."""
     *dirs, name = path.split("/")
-    stem = name.rsplit(".", 1)[0] if name.lower().endswith(DOC_SUFFIXES) else name
+    stem = name.rsplit(".", 1)[0] if name.lower().endswith(DOC_SUFFIXES + UNREAD_SUFFIXES) else name
     if HISTORY_FILE.fullmatch(stem) or (not dirs and ROOT_HISTORY_FILE.fullmatch(stem)):
         return f"a changelog by its name, {name}"
     hit = next((d for d in dirs if d.lower() in HISTORY_DIRS), None)
@@ -177,3 +181,22 @@ def select(tracked: list[str], scope: Scope, attrs: dict[str, dict[str, str]]) -
             continue
         out.append(path)
     return sorted(out), sorted(left_out)
+
+
+def unread(tracked: list[str], sel: Scope) -> list[str]:
+    """Docs in a format Gage does not read that the run would otherwise have read: under its
+    paths, matching --only and not --exclude, outside third-party code, and history only
+    with --history. Attributes are not consulted, so a `gage-ignore` directory still counts."""
+    roots = _roots(sel)
+    out = []
+    for t in tracked:
+        if not t.lower().endswith(UNREAD_SUFFIXES) or third_party(t):
+            continue
+        if roots and "." not in roots and not _under(t, roots):
+            continue
+        if sel.only and not any(fnmatchcase(t, g) for g in sel.only):
+            continue
+        if any(fnmatchcase(t, g) for g in sel.exclude) or (history(t) and not sel.history):
+            continue
+        out.append(t)
+    return out

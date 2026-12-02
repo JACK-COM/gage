@@ -3,6 +3,7 @@ was made."""
 from __future__ import annotations
 
 import json
+import posixpath
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -23,7 +24,13 @@ def _why(f: Finding) -> str:
         return f"a path by this name was {_moved(c)} deep in the tree, but the doc gives no parent directory"
     if f.kind == "removed-path" and c:
         return _moved(c)
-    return f"{part}was never in this repository"
+    if f.kind == "unknown-own":
+        return f"this repository's own package `{f.mention.text.split('.', 1)[0]}` never had {f.missing}"
+    if f.kind == "unknown-in-tree":
+        return f"never in this repository, though {posixpath.dirname(f.mention.text.rstrip('/'))}/ is"
+    if f.kind == "unknown-built":
+        return f"{part}is never a literal, but the code builds names from its parts"
+    return f"{part}was never in this repository" if part else "never in this repository"
 
 
 def _moved(c: Change) -> str:
@@ -50,26 +57,43 @@ def _section(title: str, rows: list[Finding]) -> list[str]:
     return ["", f"{title}: {len(rows)}", *(_line(f) for f in ordered)]
 
 
-def text(r: AuditResult) -> str:
+def text(r: AuditResult, unknown: bool = False) -> str:
+    """The audit for a person. Names never in this repository are mostly other systems'
+    (a sibling repository, a library, a service), so they are counted, and listed only
+    with `unknown`; JSON always carries every finding."""
     drift = [f for f in r.findings if f.certain]
     generated = [f for f in r.findings if f.kind == "generated-name" and not f.mention.noisy]
     bare = [f for f in r.findings if f.kind == "ambiguous-path" and not f.mention.noisy]
     noted = [f for f in r.findings if f.noted]
-    unknown = [f for f in r.findings if f.kind.startswith("unknown") and not f.mention.noisy]
+    never = [f for f in r.findings if f.kind in ("unknown-name", "unknown-path") and not f.mention.noisy]
+    own = [f for f in r.findings if f.kind in ("unknown-own", "unknown-in-tree") and not f.mention.noisy]
+    assembled = [f for f in r.findings if f.kind == "unknown-built" and not f.mention.noisy]
     noisy = [f for f in r.findings if f.mention.noisy]
     out = [f"gage audit: {len(r.docs)} docs, {len(r.mentions)} mentions in {r.root}", *_history_note(r.history_left_out)]
     out += _section("Drifted: the code had it, the docs still say it", drift)
     out += _section("Possibly built at runtime: check by hand", generated)
     out += _section("A bare name that matches only a path deleted deep in the tree: check by hand", bare)
     out += _section("Drift a removal note cites, likely on purpose: check by hand", noted)
-    out += _section("Never in this repository: another system's name, or a typo", unknown)
+    out += _section("Never in this repository, though it names this repository's own package or directory: "
+                    "check by hand", own)
+    if unknown:
+        out += _section("Never in this repository: another system's name, or a typo", never)
+        out += _section("Never a literal, but the code builds it from parts that remain: probably live", assembled)
+    elif never:
+        out += ["", f"Never in this repository: {len(never)} names, mostly other systems' or typos; --unknown lists them."]
     out += _section("Unmarked names in prose, from --noisy (never blocking)", noisy)
     if r.unreadable:
         out += ["", f"Not read (unreadable, or not UTF-8 text): {', '.join(r.unreadable)}"]
     if r.skipped:
         out += ["", f"Skipped (symlinks, never followed): {', '.join(r.skipped)}"]
-    if not drift:
-        out += ["", "No drift found."]
+    if r.unread_formats:
+        out += ["", f"Not read: {len(r.unread_formats)} reStructuredText or AsciiDoc doc{'' if len(r.unread_formats) == 1 else 's'} "
+                    f"({', '.join(r.unread_formats[:3])}{', …' if len(r.unread_formats) > 3 else ''}); "
+                    "Gage reads Markdown and MDX only, so they went unchecked."]
+    if not r.docs:
+        out += ["", "No docs read, so nothing was checked."]
+    elif not drift:
+        out += ["", "No drift found" + (" in the docs read." if r.unread_formats else ".")]
     return "\n".join(out)
 
 
@@ -89,6 +113,7 @@ def as_json(r: AuditResult) -> str:
         "unreadable": r.unreadable,
         "skipped": r.skipped,
         "history_left_out": r.history_left_out,
+        "unread_formats": r.unread_formats,
     }, indent=2)
 
 
@@ -119,7 +144,9 @@ def check_text(r: CheckResult) -> str:
         out += ["", f"Blocking: {len(block)}", *(_flag_line(fl) for fl in block)]
     if warn:
         out += ["", f"Check by hand: {len(warn)}", *(_flag_line(fl) for fl in warn)]
-    if not block:
+    if not r.docs:
+        out += ["", "No docs read, so nothing was checked."]
+    elif not block:
         out += ["", "This change adds no drift."]
     return "\n".join(out)
 

@@ -17,7 +17,12 @@ from dataclasses import dataclass
 
 # Extensions that make a span a file path rather than a dotted name (`os.path` is a name,
 # `config.yml` a path). A closed list on purpose: an open `\.\w+$` reads `os.path` as a file.
-FILE_EXTS = frozenset(["py", "pyi", "js", "mjs", "cjs", "jsx", "ts", "tsx", "vue", "rb", "rake", "go", "java", "kt", "kts", "swift", "c", "h", "cc", "cpp", "hpp", "rs", "php", "cs", "css", "scss", "sass", "less", "html", "htm", "md", "mdx", "markdown", "rst", "txt", "json", "yml", "yaml", "toml", "ini", "cfg", "conf", "env", "sh", "bash", "zsh", "fish", "sql", "xml", "lock", "gradle", "plist", "csv", "tsv", "svg", "png", "jpg", "jpeg", "gif", "webp", "ico", "erb", "haml"])
+FILE_EXTS = frozenset(["py", "pyi", "js", "mjs", "cjs", "jsx", "ts", "tsx", "vue", "rb", "rake", "go", "java", "kt", "kts", "swift", "c", "h", "cc", "cpp", "hpp", "rs", "php", "cs", "css", "scss", "sass", "less", "html", "htm", "md", "mdx", "markdown", "rst", "txt", "json", "yml", "yaml", "toml", "ini", "cfg", "conf", "env", "sh", "bash", "zsh", "fish", "sql", "xml", "lock", "gradle", "plist", "csv", "tsv", "svg", "png", "jpg", "jpeg", "gif", "webp", "ico", "erb", "haml",
+                       # certificates and archives, never code (`key`, `log` and `pub` stay names: `settings.key`)
+                       "pem", "crt", "cer", "csr", "p12", "pfx", "der", "jks", "pdf", "zip", "gz", "tgz"])
+# An autodoc directive (mkdocstrings `::: pkg.Name`) names the API it renders, and the docs
+# build fails without it, so it reads as a marked mention.
+AUTODOC = re.compile(r"^\s*:::\s+([A-Za-z_][\w.]*)\s*$")
 BARE_FILES = frozenset(["Makefile", "Dockerfile", "Gemfile", "Rakefile", "Procfile", "Brewfile", "Vagrantfile"])
 # Last segments that make a dotted span a host name, never code.
 TLDS = frozenset(["com", "org", "net", "io", "dev", "ai", "app", "co", "uk", "us", "edu", "gov", "info", "biz", "me"])
@@ -151,6 +156,9 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
                 section = level
         in_note = section is not None and not heading
         noted = _noted(line, in_note) if in_note or REMOVAL.search(line) else []
+        autodoc = AUTODOC.match(line)
+        if autodoc and classify(autodoc.group(1)):
+            out.append(Mention(doc, n, autodoc.group(1), "name"))
         for span in SPAN.finditer(line):
             kind = classify(span.group(2))
             if kind:

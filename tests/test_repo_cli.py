@@ -16,7 +16,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "gage"))
 
-from gagelib import attrfile, cli, cliutil, fixture, repo, scopecmd  # noqa: E402
+from gagelib import attrfile, cli, cliutil, fixture, repo, resolve, scopecmd  # noqa: E402
 
 
 def git(root: Path, *args: str) -> None:
@@ -488,6 +488,62 @@ class AttributesFallbackTest(TempRepo):
         with mock.patch.object(repo, "_git", side_effect=repo.RepoError("unknown option `source'")):
             with self.assertRaises(repo.RepoError):
                 repo.attributes(self.root, ["a.md"], ("gage-history",), rev=repo.INDEX)
+
+
+class UnknownAndFormatTest(TempRepo):
+    def audit(self, *args: str) -> str:
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            cli.main(["audit", *args, "--root", str(self.root)])
+        return out.getvalue()
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.commit({"src/acme/client.py": "class Client:\n    pass\n",
+                     "src/acme/errors.py": "class Gone(Exception):\n    pass\n",
+                     "docs/api.md": "Use `acme.Client` and `acme.Mounts`; read `server.pem`; see `other_lib_name`.\n"
+                                    "\n::: acme.Gone\n\n    ::: acme.Indented\n",
+                     "docs/ref.rst": "``acme.Client``\n"}, "one")
+
+    def test_own_package_names_show_and_others_are_counted(self) -> None:
+        out = self.audit("--all")
+        self.assertIn("own package", out)
+        self.assertIn("`acme.Mounts`", out)
+        self.assertNotIn("other_lib_name", out)
+        self.assertIn("--unknown lists them", out)
+        kinds = {f["text"]: f["kind"] for f in json.loads(self.audit("--all", "--json"))["findings"]}
+        self.assertEqual(kinds["server.pem"], "unknown-path")
+        self.assertIn("other_lib_name", self.audit("--all", "--unknown"))
+
+    def test_an_autodoc_directive_is_read(self) -> None:
+        self.commit({"src/acme/errors.py": "\n"}, "drop Gone")
+        out = self.audit("--all")
+        self.assertIn("docs/api.md:3  `acme.Gone`", out)
+        self.assertIn("`acme.Indented`", out)
+
+    def test_unread_formats_follow_the_selection(self) -> None:
+        self.commit({"vendor/lib/x.rst": "x\n", "CHANGELOG.rst": "x\n"}, "two")
+        self.assertIn("Not read: 1 reStructuredText or AsciiDoc doc (docs/ref.rst)", self.audit("--all"))
+        self.assertNotIn("Not read", self.audit("--all", "--exclude", "docs/**"))
+        self.assertNotIn("Not read", self.audit("--only", "README.md"))
+        self.assertIn("CHANGELOG.rst", self.audit("--all", "--history"))
+
+    def test_a_missing_path_under_a_real_directory_shows_unless_ignored(self) -> None:
+        self.commit({".gitignore": "data/raw/\n", "data/keep.txt": "x\n",
+                     "docs/data.md": "See `data/gone.csv` and `data/raw/a.csv`.\n"}, "two")
+        kinds = {f["text"]: f["kind"] for f in json.loads(self.audit("--all", "--json"))["findings"]}
+        self.assertEqual((kinds["data/gone.csv"], kinds["data/raw/a.csv"]), ("unknown-in-tree", "unknown-path"))
+
+    def test_package_names_leave_out_tests_containers_and_dot_dirs(self) -> None:
+        tracked = ["src/x.py", "src/acme/a.py", "tests/t.py", "scripts/s.py", ".github/x.py", "my-pkg/m.py",
+                   "crates/foo-bar/src/lib.rs", "packages/vite/i.ts", "docs/conf.py"]
+        self.assertEqual(resolve.packages(tracked), {"acme", "my_pkg", "foo_bar", "vite"})
+
+    def test_unread_formats_are_named_and_never_called_clean(self) -> None:
+        self.assertIn("Not read: 1 reStructuredText or AsciiDoc doc ", self.audit("--all"))
+        out = self.audit("docs/ref.rst")
+        self.assertIn("No docs read, so nothing was checked.", out)
+        self.assertNotIn("No drift found", out)
 
 
 class CheckTest(TempRepo):

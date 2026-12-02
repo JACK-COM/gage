@@ -3,7 +3,7 @@ classify. Each step is its own function so `check` can gather facts for a diff's
 and reuse the rest."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import mentions as mentions_mod
@@ -26,6 +26,7 @@ class AuditResult:
     unreadable: list[str]
     skipped: list[str]
     history_left_out: list[str]
+    unread_formats: list[str] = field(default_factory=list)  # docs in formats Gage does not read
 
 
 def select(root: Path, tracked: list[str], sel: scope.Scope,
@@ -72,11 +73,15 @@ def gather(root: Path, tracked: list[str], found: list[mentions_mod.Mention],
     subject = found if history_for is None else history_for
     removed = repo.removals(root, resolve.words(subject) - present, exclude=OWN_CODE, rev=rev)
     history = repo.path_changes(root, rev) if resolve.dead_paths(subject, tracked, in_code) else []
-    parts = [p for name in removed for p in resolve.splits(name)]
+    # Names the code lacks, removed or never seen, may still be built at runtime from parts.
+    never = resolve.words(subject) - present - set(removed)
+    parts = [p for name in (*removed, *never) for p in resolve.splits(name)]
     forms = {form: pre for pre, _ in parts for form in resolve.literal_forms(pre)}
     seen = repo.present(root, forms, exclude=CODE_ONLY, whole_word=False, rev=rev)
     suffixes = repo.present(root, {rest for _, rest in parts}, exclude=CODE_ONLY, rev=rev)
-    return Facts(tracked, present, in_code, removed, history, {forms[f] for f in seen}, suffixes)
+    dead = [resolve.bare_path(m) for m in resolve.dead_paths(found, tracked, in_code)]
+    return Facts(tracked, present, in_code, removed, history, {forms[f] for f in seen}, suffixes,
+                 resolve.packages(tracked), repo.ignored(root, dead))
 
 
 def run(root: Path, sel: scope.Scope, noisy: bool = False,
@@ -84,4 +89,4 @@ def run(root: Path, sel: scope.Scope, noisy: bool = False,
     tracked, docs, left_out = planned or plan(root, sel)
     found, unreadable, skipped = read_docs(root, docs, noisy)
     findings = resolve.resolve(found, gather(root, tracked, found))
-    return AuditResult(root, docs, found, findings, unreadable, skipped, left_out)
+    return AuditResult(root, docs, found, findings, unreadable, skipped, left_out, scope.unread(tracked, sel))

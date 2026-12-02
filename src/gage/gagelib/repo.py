@@ -189,6 +189,16 @@ def attributes(root: Path, paths: Iterable[str], names: tuple[str, ...],
     return states
 
 
+def ignored(root: Path, paths: Iterable[str]) -> set[str]:
+    """Which of `paths` the work tree's .gitignore files exclude: data a repository keeps
+    out of git on purpose, so a doc naming it is not a broken link."""
+    paths = [p for p in dict.fromkeys(paths) if p and "\0" not in p and "\n" not in p]
+    if not paths:
+        return set()
+    out = _git(root, "check-ignore", "-z", "--stdin", ok=(0, 1), stdin="\0".join(paths) + "\0")
+    return {p for p in out.decode("utf-8", "replace").split("\0") if p}
+
+
 def user_attributes_file(root: Path) -> Path:
     """The attributes file git reads for every repository of this user: core.attributesFile
     when set, else $XDG_CONFIG_HOME/git/attributes, else ~/.config/git/attributes."""

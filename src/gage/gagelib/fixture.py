@@ -29,6 +29,7 @@ DOCS = {
         "Set `RetryPolicy.max_retries` before restarting.\n"
         "The old uploader is `src/legacy_upload.py`; helpers are in `src/old_name.py`.\n"
         "The policy is in `../src/retry.py`; jobs fire `before_job_start`; tools include `tool_run`.\n"
+        "Watch the `app_requests_total` metric; another team keeps `elsewhere/ops.yml`.\n"
         "Users load through `get_user`; reports lived in `reports/`.\n"
         "Compression read `zlib_level` and reads `zlib_window`; the schema held `gen_field`.\n\n"
         "````markdown\n"
@@ -93,6 +94,9 @@ AFTER = {
     "src/retry.py": BEFORE["src/retry.py"].replace("max_retries", "retry_limit"),
     "src/accounts.ts": "export function connectedAccounts() { return [] }\n",
     "src/tools.py": "verb = 'run'\nname = f'tool_{verb}'\n",
+    # `app_requests_total` is never a literal, but the code builds it from parts that
+    # remain: probably live, so it is told apart from a name that was never here.
+    "src/metrics.py": "kind = 'requests_total'\nname = f'app_{kind}'\n",
     # `get_` and `user` both remain, but never as a string or template prefix, so
     # `get_user` must stay certain drift: the negative control for the runtime test.
     "src/users.py": "def get_name(user):\n    return user\n",
@@ -115,7 +119,7 @@ EXPECTED_DRIFT = {
     ("site/blog/howto.md", "src/legacy_upload.py"),
 }
 EXPECTED_UNKNOWN = {
-    ("README.md", "config/missing.yml"),
+    ("docs/guide.md", "elsewhere/ops.yml"),
     ("docs/guide.md", "before_job_start"),
     ("docs/guide.md", "zlib_level"),
     ("docs/guide.md", "gen_field"),
@@ -131,6 +135,9 @@ EXPECTED_HISTORY_DRIFT = {
     ("notes/draft.md", "get_user"),
 }
 EXPECTED_GENERATED = {("docs/guide.md", "tool_run")}
+EXPECTED_ASSEMBLED = {("docs/guide.md", "app_requests_total")}
+# Never in history, but `config/` is: a broken in-repository link, shown by default.
+EXPECTED_IN_TREE = {("README.md", "config/missing.yml")}
 EXPECTED_NOISY = {("docs/guide.md", "staleHelper")}
 
 

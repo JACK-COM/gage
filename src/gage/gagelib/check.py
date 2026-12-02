@@ -141,6 +141,6 @@ def run(root: Path, base: str, head: str, sel: scope.Scope) -> CheckResult:
             flags.append(Flag(f, "ambiguous-path"))
         elif on_added and f.certain:
             flags.append(Flag(f, "cites-drift"))
-        elif on_added and f.kind.startswith("unknown"):
+        elif on_added and f.kind in ("unknown-name", "unknown-own", "unknown-in-tree", "unknown-path"):
             flags.append(Flag(f, "added-unknown"))
     return CheckResult(root, base, head, docs, flags, left_out)

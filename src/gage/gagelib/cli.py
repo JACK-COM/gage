@@ -59,7 +59,7 @@ def cmd_audit(a: argparse.Namespace) -> int:
             print("Stopped before reading anything.", file=sys.stderr)
             return 3
     result = audit.run(root, sel, noisy=a.noisy, planned=planned)
-    print(report.as_json(result) if a.json else report.text(result))
+    print(report.as_json(result) if a.json else report.text(result, unknown=a.unknown))
     drifted = any(f.certain for f in result.findings)
     return 1 if a.fail_on_drift and drifted else 0
 
@@ -117,8 +117,18 @@ def cmd_selftest(_: argparse.Namespace) -> int:
         ("drift", pairs(plain, lambda f: f.certain), fixture.EXPECTED_DRIFT),
         (
             "never in the repository",
-            pairs(plain, lambda f: f.kind.startswith("unknown")),
+            pairs(plain, lambda f: f.kind in ("unknown-name", "unknown-path")),
             fixture.EXPECTED_UNKNOWN,
+        ),
+        (
+            "missing under a directory that exists",
+            pairs(plain, lambda f: f.kind == "unknown-in-tree"),
+            fixture.EXPECTED_IN_TREE,
+        ),
+        (
+            "never a literal, but assembled",
+            pairs(plain, lambda f: f.kind == "unknown-built"),
+            fixture.EXPECTED_ASSEMBLED,
         ),
         (
             "built at runtime",
@@ -222,6 +232,11 @@ def parser() -> argparse.ArgumentParser:
         "--noisy",
         action="store_true",
         help="also judge unmarked names in prose (never blocking)",
+    )
+    a.add_argument(
+        "--unknown",
+        action="store_true",
+        help="list names never in this repository (other systems' names, typos); counted otherwise",
     )
     a.add_argument("--json", action="store_true", help="print findings as JSON")
     a.add_argument(

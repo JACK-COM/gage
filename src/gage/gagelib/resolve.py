@@ -20,7 +20,8 @@ DRIFTED = ("removed-name", "removed-path")
 class Finding:
     mention: Mention
     kind: str              # "removed-name", "removed-path", "generated-name", "ambiguous-path",
-                           # "unknown-name" or "unknown-path"
+                           # "unknown-name", "unknown-own", "unknown-built", "unknown-in-tree" or
+                           # "unknown-path"
     missing: str           # the segment or path the code lacks
     change: Change | None = None
 
@@ -64,6 +65,34 @@ def assemblable(name: str, literal_prefixes: set[str], suffixes: set[str]) -> bo
     return any(pre in literal_prefixes and rest in suffixes for pre, rest in splits(name))
 
 
+CONTAINERS = ("src", "lib", "packages", "crates", "pkg", "modules")
+# Top-level directories that hold code but are never a package's public name.
+NOT_PACKAGES = frozenset(["tests", "test", "testing", "docs", "doc", "scripts", "script", "examples", "example",
+                          "bench", "benches", "benchmarks", "tools", "e2e", "fixtures", "ci", "build", "dist",
+                          "bin", "playground", "samples", "sample", "demo", "demos", "hack", "internal"])
+CODE_EXTS = frozenset(["py", "pyi", "js", "mjs", "cjs", "jsx", "ts", "tsx", "vue", "rb", "go", "java", "kt",
+                       "swift", "c", "h", "cc", "cpp", "hpp", "rs", "php", "cs", "scala", "ex", "exs", "dart"])
+
+
+def packages(tracked: Iterable[str]) -> set[str]:
+    """Names the repository's own code lives under: top-level directories holding code, and
+    those one level inside a conventional container (`src/httpx`, `packages/vite`). A
+    dotted name starting with one (`httpx.Mounts`) is this repository's API, never
+    another system's."""
+    out: set[str] = set()
+    for t in tracked:
+        parts = t.split("/")
+        if len(parts) < 2 or parts[-1].rsplit(".", 1)[-1] not in CODE_EXTS:
+            continue
+        if parts[0] in CONTAINERS:
+            if len(parts) > 2:
+                out.add(parts[1])
+        elif not parts[0].startswith("."):
+            out.add(parts[0])
+    names = {p.replace("-", "_") for p in out}
+    return {p for p in names if p.isidentifier() and p not in NOT_PACKAGES}
+
+
 def _dirs(files: set[str]) -> set[str]:
     out: set[str] = set()
     for f in files:
@@ -100,6 +129,11 @@ def placed(m: Mention, files: Iterable[str]) -> bool:
     return "/" in cands[0] or any(_anchored(f, cands) for f in files)
 
 
+def bare_path(m: Mention) -> str:
+    """The repository-relative path a path mention names, without a trailing slash."""
+    return _candidates(m)[0].rstrip("/")
+
+
 def path_live(m: Mention, files: set[str], dirs: set[str], in_code: set[str]) -> bool:
     cands = _candidates(m)
     if cands[0] in in_code:
@@ -131,6 +165,10 @@ def resolve(mentions: list[Mention], facts: Facts) -> list[Finding]:
                 # A bare name (`values.yaml`, `chart/`) matching only a path deep in the
                 # tree may mean another system's of that name; only a person can tell.
                 out.append(Finding(m, "ambiguous-path", m.text, hits[0][1]))
+            elif ("/" in cands[0].rstrip("/") and posixpath.dirname(cands[0].rstrip("/")) in dirs
+                  and cands[0].rstrip("/") not in facts.ignored):
+                # Never in history, but its directory is here: the classic broken link.
+                out.append(Finding(m, "unknown-in-tree", m.text))
             else:
                 out.append(Finding(m, "unknown-path", m.text))
             continue
@@ -142,6 +180,12 @@ def resolve(mentions: list[Mention], facts: Facts) -> list[Finding]:
             out.append(Finding(m, "generated-name", drifted, facts.removed[drifted]))
         elif drifted:
             out.append(Finding(m, "removed-name", drifted, facts.removed[drifted]))
+        elif "." in m.text and m.text.split(".", 1)[0] in facts.packages:
+            out.append(Finding(m, "unknown-own", gone[0]))
+        elif assemblable(gone[0], facts.literal_prefixes, facts.suffixes):
+            # Never a literal anywhere, but the code builds it from a prefix and a word
+            # that remain (a metric from a namespace and a name): probably live.
+            out.append(Finding(m, "unknown-built", gone[0]))
         else:
             out.append(Finding(m, "unknown-name", gone[0]))
     return out

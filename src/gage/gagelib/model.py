@@ -23,3 +23,5 @@ class Facts:
     path_history: list[tuple[str, Change]] = field(default_factory=list)
     literal_prefixes: set[str] = field(default_factory=set)  # prefixes seen in a string or format
     suffixes: set[str] = field(default_factory=set)          # the rest of a split, present as a word
+    packages: set[str] = field(default_factory=set)          # the repository's own top-level package names
+    ignored: set[str] = field(default_factory=set)           # dead path mentions .gitignore excludes
