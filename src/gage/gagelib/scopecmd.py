@@ -9,8 +9,17 @@ import tempfile
 from pathlib import Path
 
 from . import attrfile, picker, repo, scope
-from .cliutil import UsageError, _confirm, _repo_glob, _repo_path, _repo_paths
+from .cliutil import UsageError, confirm, repo_path, repo_paths
 from .repo import find_root
+
+
+def _repo_glob(raw: str, start: Path, root: Path) -> str:
+    """A glob as typed, made repository-relative by the directory it was typed from. It is
+    never resolved, which would drop a trailing slash and fold `..`."""
+    if raw.startswith("/") or ".." in raw.split("/"):
+        raise UsageError(f"{raw}: write a glob relative to the repository, without `..` or a leading /")
+    here = start.resolve().relative_to(root).as_posix() if start.resolve() != root else ""
+    return f"{here}/{raw.removeprefix('./')}" if here else raw.removeprefix("./")
 
 
 LABELS = {
@@ -123,7 +132,7 @@ def _write_attrs(
     if a.dry_run:
         print("Dry run: nothing written.")
         return 0
-    if ask and not _confirm(f"Write {shown}? [y/N] "):
+    if ask and not confirm(f"Write {shown}? [y/N] "):
         print("Stopped; nothing written.", file=sys.stderr)
         return 3
     if _read_attrs(target) != old:
@@ -196,7 +205,7 @@ def _mark(a: argparse.Namespace, root: Path) -> int:
                     glob = _repo_glob(raw, start, root)
                     patterns.append(attrfile.pattern_for(glob, False, is_glob=True))
                     continue
-                rel = _repo_path(raw, start, root)
+                rel = repo_path(raw, start, root)
                 full = root / rel
                 if full.exists():
                     patterns.append(attrfile.pattern_for(rel, full.is_dir()))
@@ -284,7 +293,7 @@ def cmd_scope(a: argparse.Namespace) -> int:
     if a.user or a.dry_run:
         raise UsageError("--user and --dry-run go with --mark or --edit")
     tracked = repo.tracked(root)
-    paths = _repo_paths(a, root)
+    paths = repo_paths(a, root)
     if paths:
         sel = scope.Scope(tuple(paths), history=a.history)
         docs = [

@@ -15,6 +15,7 @@ from pathlib import Path
 from .repo import clean_env
 
 DOCS = {
+    "docs/tuning.md": "# Tuning\n\nTune `RetryPolicy.backoff()` per queue.\n",
     "README.md": (
         "# Fixture\n\n"
         "Call `RetryPolicy.backoff()` between attempts; it uses `os.path.join`.\n"
@@ -148,6 +149,9 @@ STAGED = {
     # A changelog line citing the removed name must not block it: history docs are out of
     # scope. It avoids a removal word so that scope, not the removal-note rule, is tested.
     "CHANGELOG.md": DOCS["CHANGELOG.md"] + "- Speeds up `RetryPolicy.backoff()`.\n",
+    # A doc line the change rewrites yet still cites the removed name on: a person kept it,
+    # so it only warns. The README's untouched line still blocks.
+    "docs/tuning.md": "# Tuning\n\nTune `RetryPolicy.backoff()` for each queue.\n",
     # Nor may the removal note an ordinary doc gains alongside it; it only warns.
     "docs/upgrade.md": DOCS["docs/upgrade.md"] + "`RetryPolicy.backoff()` is removed; use `wait_for()`.\n",
 }
@@ -158,6 +162,7 @@ EXPECTED_CHECK = {
     ("docs/new.md", "brand_new_typo", "added-unknown"),
     ("docs/jobs.md", "job_send", "removed-maybe-built"),
     ("docs/upgrade.md", "RetryPolicy.backoff()", "removed-noted"),
+    ("docs/tuning.md", "RetryPolicy.backoff()", "removed-edited"),
 }
 
 

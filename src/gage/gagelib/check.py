@@ -21,7 +21,8 @@ from . import mentions as mentions_mod
 @dataclass(frozen=True)
 class Flag:
     finding: resolve.Finding
-    reason: str      # "removed-here", "cites-drift", "removed-maybe-built", "removed-noted", "removed-unplaced",
+    reason: str      # "removed-here", "cites-drift", "removed-maybe-built", "removed-noted",
+                     # "removed-edited", "removed-unplaced",
                      # "ambiguous-path" or "added-unknown"
 
     @property
@@ -40,10 +41,11 @@ class CheckResult:
 
 
 def _introduced(findings: list[resolve.Finding], present_head: set[str], root: Path,
-                base: str) -> tuple[set[resolve.Finding], set[resolve.Finding]]:
+                base: str) -> tuple[set[resolve.Finding], set[resolve.Finding], set[str]]:
     """(taken, unplaced): findings for which the code at `base` still had a name segment,
     or the path, that is missing at the head of the change, so this change took it away;
-    and of those paths, the bare names that matched only a path deep in the tree."""
+    and of those paths, the bare names that matched only a path deep in the tree; and the
+    files tracked at `base`."""
     gone = {f: [s for s in f.mention.segments if s not in present_head]
             for f in findings if f.mention.kind == "name"}
     paths = [f.mention for f in findings if f.mention.kind == "path"]
@@ -59,7 +61,7 @@ def _introduced(findings: list[resolve.Finding], present_head: set[str], root: P
     # A path history already places stays certain drift, whatever else shares its name.
     unplaced = {f for f in taken if f.mention.kind == "path" and f.kind != "removed-path"
                 and not resolve.placed(f.mention, base_files)}
-    return taken, unplaced
+    return taken, unplaced, set(base_files)
 
 
 def _maybe_built(findings: set[resolve.Finding], root: Path, head: str) -> set[resolve.Finding]:
@@ -77,6 +79,35 @@ def _maybe_built(findings: set[resolve.Finding], root: Path, head: str) -> set[r
     return {f for f in names if resolve.assemblable(f.missing, prefixes, suffixes)}
 
 
+def _kept_on_rewrite(root: Path, base: str, base_files: set[str], candidates: list[resolve.Finding],
+                     head_texts: dict[str, str]) -> set[resolve.Finding]:
+    """Of `candidates` (removed names cited on lines this change touched), those whose
+    line the change rewrote while keeping a citation the doc already made at the same path:
+    a person read the line and kept the name, so it may be another system's on purpose.
+    A citation counts as kept when one citation's name parts contain the other's
+    (`useDebounce` and `watcher.useDebounce`, never `Other.backoff` and `Policy.backoff`).
+    A re-wrapped or re-indented line is no rewrite, and a new or moved doc has no base."""
+    docs = sorted({f.mention.doc for f in candidates} & base_files)
+    if not docs:
+        return set()
+    texts = repo.read_many(root, docs, base)
+    cited: dict[str, list[set[str]]] = {}
+    for d, t in texts.items():
+        cited[d] = [set(m.segments) for m in mentions_mod.extract(d, t) if m.kind == "name"]
+    flat = {d: " ".join(t.split()) for d, t in texts.items()}
+    kept = set()
+    for f in candidates:
+        d, segs = f.mention.doc, set(f.mention.segments)
+        if not any(segs <= c or c <= segs for c in cited.get(d, [])):
+            continue
+        lines = head_texts.get(d, "").splitlines()
+        line = lines[f.mention.line - 1] if 0 < f.mention.line <= len(lines) else ""
+        if " ".join(line.split()) in flat[d]:
+            continue  # the words were already there; only the wrapping changed
+        kept.add(f)
+    return kept
+
+
 def run(root: Path, base: str, head: str, sel: scope.Scope) -> CheckResult:
     tracked = repo.tracked(root, head)
     docs, left_out = audit.select(root, tracked, sel, rev=head)
@@ -89,8 +120,10 @@ def run(root: Path, base: str, head: str, sel: scope.Scope) -> CheckResult:
     on_added_lines = [m for m in found if m.line in added.get(m.doc, set())]
     facts = audit.gather(root, tracked, found, rev=head, history_for=on_added_lines)
     findings = resolve.resolve(found, facts)
-    introduced, unplaced = _introduced(findings, facts.present, root, base)
+    introduced, unplaced, base_files = _introduced(findings, facts.present, root, base)
     built = _maybe_built(introduced, root, head)
+    touched = [f for f in introduced if f.mention.kind == "name" and f.mention.line in added.get(f.mention.doc, set())]
+    kept = _kept_on_rewrite(root, base, base_files, touched, texts)
     flags = []
     for f in findings:
         on_added = f.mention.line in added.get(f.mention.doc, set())
@@ -98,6 +131,8 @@ def run(root: Path, base: str, head: str, sel: scope.Scope) -> CheckResult:
             flags.append(Flag(f, "removed-maybe-built"))
         elif f in introduced and f.mention.noted:
             flags.append(Flag(f, "removed-noted"))
+        elif f in kept:
+            flags.append(Flag(f, "removed-edited"))
         elif f in unplaced:
             flags.append(Flag(f, "removed-unplaced"))
         elif f in introduced:

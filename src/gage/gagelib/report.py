@@ -98,6 +98,7 @@ CHECK_WHY = {
     "removed-maybe-built": "this change removes {missing} as a literal, but the code still builds names from its parts",
     "added-unknown": "added by this change, and {missing} was never in this repository",
     "removed-noted": "this change removes {missing}, and the doc line notes the removal",
+    "removed-edited": "this change removes {missing} and rewrites this line, which still cites it, perhaps as another system's name",
     "removed-unplaced": "this change deletes {missing} deep in the tree, and the doc gives no parent directory, so it may mean another",
     "ambiguous-path": "added by this change, but {why}",
 }

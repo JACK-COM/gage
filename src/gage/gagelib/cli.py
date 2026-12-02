@@ -25,9 +25,8 @@ from . import (
     resolve,
     scope,
 )
+from .cliutil import UsageError, confirm, repo_paths
 from .repo import RepoError, find_root
-
-from .cliutil import UsageError, _confirm, _repo_paths
 from .scopecmd import cmd_scope
 
 # A whole-repo audit past this many docs asks first when a person is at the terminal.
@@ -36,7 +35,7 @@ CONFIRM_ABOVE = 200
 
 def _selector(a: argparse.Namespace, root: Path) -> scope.Scope:
     return scope.Scope(
-        tuple(_repo_paths(a, root)), tuple(a.only), tuple(a.exclude), history=a.history
+        tuple(repo_paths(a, root)), tuple(a.only), tuple(a.exclude), history=a.history
     )
 
 
@@ -54,7 +53,7 @@ def cmd_audit(a: argparse.Namespace) -> int:
                 "a whole-repository audit needs --all when no terminal is attached; "
                 "name paths or pass --only to narrow it"
             )
-        if len(docs) > CONFIRM_ABOVE and not _confirm(
+        if len(docs) > CONFIRM_ABOVE and not confirm(
             f"Audit all {len(docs)} docs under {root}? [y/N] "
         ):
             print("Stopped before reading anything.", file=sys.stderr)

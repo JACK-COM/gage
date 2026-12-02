@@ -16,7 +16,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "gage"))
 
-from gagelib import attrfile, cli, fixture, repo, scopecmd  # noqa: E402
+from gagelib import attrfile, cli, cliutil, fixture, repo, scopecmd  # noqa: E402
 
 
 def git(root: Path, *args: str) -> None:
@@ -360,7 +360,7 @@ class ScopeWriteTest(TempRepo):
         self.assertEqual(self.scope("not-yet/*/**", "--mark", "ignore")[0], 0)
 
     def test_unwritable_file_reports_without_a_traceback(self) -> None:
-        with mock.patch.object(scopecmd, "_save", side_effect=cli.UsageError("cannot write x: Permission denied")):
+        with mock.patch.object(scopecmd, "_save", side_effect=cliutil.UsageError("cannot write x: Permission denied")):
             code, _, err = self.scope("blog", "--mark", "read")
         self.assertEqual((code, "Permission denied" in err), (2, True))
 
@@ -384,7 +384,7 @@ class ScopeWriteTest(TempRepo):
             with mock.patch("sys.stdin.isatty", return_value=True), redirect_stdout(out), redirect_stderr(err), \
                     mock.patch.object(scopecmd.picker, "pick_curses", choose), \
                     mock.patch.object(scopecmd.picker, "pick_prompt", choose), \
-                    mock.patch.object(scopecmd, "_confirm", return_value=confirmed):
+                    mock.patch.object(scopecmd, "confirm", return_value=confirmed):
                 code = cli.main(["scope", "--edit", "--root", str(self.root)])
             return code, err.getvalue()
 
@@ -416,8 +416,8 @@ class ScopeWriteTest(TempRepo):
             (self.root / ".gitattributes").write_text("*.png binary\n*.jpg binary\n", encoding="utf-8")
             return True
         args = mock.Mock(dry_run=False)
-        with mock.patch.object(scopecmd, "_confirm", meddle), redirect_stdout(io.StringIO()):
-            with self.assertRaises(cli.UsageError):
+        with mock.patch.object(scopecmd, "confirm", meddle), redirect_stdout(io.StringIO()):
+            with self.assertRaises(cliutil.UsageError):
                 scopecmd._write_attrs(args, self.root, self.root / ".gitattributes", {"blog/**": "read"}, set(), ask=True)
         self.assertEqual((self.root / ".gitattributes").read_text(encoding="utf-8"), "*.png binary\n*.jpg binary\n")
 
@@ -541,6 +541,50 @@ class CheckTest(TempRepo):
         code, out = self.run_check("no-such-ref..HEAD")
         self.assertEqual(code, 2)
         self.assertIn("no commit named 'no-such-ref'", out)
+
+
+class CheckRewriteTest(CheckTest):
+    """A removed name on a line the change rewrote warns only when the doc already cited it
+    there and the words, not just the wrapping, changed."""
+
+    def flags(self, files: dict[str, str | None], drop: str = "old_name") -> tuple[int, set[tuple[str, str]]]:
+        files = {"a.py": "def keep_name():\n    pass\n"} | files if drop == "old_name" else files
+        for rel, body in files.items():
+            if body is None:
+                git(self.root, "rm", "-q", rel)
+                continue
+            (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / rel).write_text(body, encoding="utf-8")
+        git(self.root, "add", "-A")
+        code, out = self.run_check("--json")
+        return code, {(f["text"], f["reason"]) for f in json.loads(out)["flags"]}
+
+    def test_a_rewritten_line_keeping_the_name_warns(self) -> None:
+        self.assertEqual(self.flags({"README.md": "Call `keep_name`, then `Hooks.old_name`.\n"}),
+                         (0, {("Hooks.old_name", "removed-edited")}))
+
+    def test_a_rewrapped_line_still_blocks(self) -> None:
+        self.assertEqual(self.flags({"README.md": "Use `keep_name`\nand `old_name`.\n"}),
+                         (1, {("old_name", "removed-here")}))
+
+    def test_a_citation_of_another_owner_still_blocks(self) -> None:
+        self.commit({"docs/x.md": "See `Other.old_name`.\n"}, "two")
+        code, got = self.flags({"docs/x.md": "See `Policy.old_name` now.\n"})
+        self.assertEqual(code, 1)
+        self.assertIn(("Policy.old_name", "removed-here"), got)
+
+    def test_an_untouched_line_still_blocks_when_another_is_edited(self) -> None:
+        code, got = self.flags({"README.md": "Use `keep_name` and `old_name`.\nMore words.\n"})
+        self.assertEqual((code, got), (1, {("old_name", "removed-here")}))
+
+    def test_a_moved_doc_still_blocks(self) -> None:
+        code, got = self.flags({"README.md": None, "docs/README.md": "Use `keep_name` and then `old_name`.\n"})
+        self.assertEqual((code, got), (1, {("old_name", "removed-here")}))
+
+    def test_a_deleted_path_on_a_rewritten_line_still_blocks(self) -> None:
+        self.commit({"conf/app.yml": "a: 1\n", "docs/ops.md": "Edit `conf/app.yml`.\n"}, "two")
+        code, got = self.flags({"conf/app.yml": None, "docs/ops.md": "Edit `conf/app.yml` first.\n"}, drop="")
+        self.assertEqual((code, got), (1, {("conf/app.yml", "removed-here")}))
 
 
 class CheckDiffTest(CheckTest):

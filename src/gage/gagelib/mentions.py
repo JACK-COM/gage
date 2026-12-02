@@ -40,8 +40,8 @@ PRODUCT = re.compile(r"^[A-Z][A-Za-z0-9]*\.(?:js|ts)$")
 # "Remove" is one, though instructions use it too ("Remove `x.yml` before running"): such a
 # line's drift is shown for a person to check rather than blocking, the cost the rule accepts.
 REMOVAL = re.compile(r"\b(?:remove|removed|removes|removing|removal|deleted|deletes|dropped|drops|retired|renamed|renames|replaced|replaces"
-                     r"|superseded|no longer (?:exists?|supported|available))\b", re.I)
-SUCCESSOR = re.compile(r"\bin favou?r of\b|\breplaced (?:by|with)\b|\bto\b|\buse\b|->|\u2192", re.I)
+                     r"|superseded|no longer (?:exists?|supported|available))\b", re.IGNORECASE)
+SUCCESSOR = re.compile(r"\bin favou?r of\b|\breplaced (?:by|with)\b|\bto\b|\buse\b|->|\u2192", re.IGNORECASE)
 # A heading holding a removal word ("## Removed deprecated features") makes its whole
 # section a removal note, down to the next heading at its level or above. ATX headings
 # only; front matter is not skipped, so a `# removed` comment there opens a section.

@@ -133,7 +133,7 @@ def pick_curses(rows: list[Row]) -> bool:
         pos, top = 0, 0
         width = max(len(r.path) for r in rows)
         while True:
-            h, w = win.getmaxyx()
+            h, _w = win.getmaxyx()
             body = max(1, h - 3)
             top = min(max(top, pos - body + 1), pos)
             win.erase()
