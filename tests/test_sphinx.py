@@ -69,6 +69,13 @@ class ConfigureTest(unittest.TestCase):
         for path in ("requirements.txt", "requirements-dev.txt", "LICENSE.txt", "CMakeLists.txt",
                      "_build/html/a.txt", "drafts/b.txt", "_templates/c.txt"):
             self.assertFalse(scope.is_rst(path), path)
+        self.assertTrue(scope.is_rst("my_build/p.txt"))
+
+    def test_exclude_patterns_match_as_sphinx_does(self) -> None:
+        scope.configure({"docs": (".txt",)}, excludes={"docs": ("**/priv.txt", "*.tmp.txt", "old/**")})
+        for path, read in (("docs/priv.txt", False), ("docs/a/priv.txt", False), ("docs/x.tmp.txt", False),
+                           ("docs/d/x.tmp.txt", True), ("docs/old/a/b.rst", False), ("docs/new.rst", True)):
+            self.assertEqual(scope.is_rst(path), read, path)
 
 
 if __name__ == "__main__":

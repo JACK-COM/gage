@@ -84,6 +84,11 @@ class ExtractTest(unittest.TestCase):
         got = {m.text: m.local for m in mentions.extract("docs/api.rst", text)}
         self.assertEqual(got, {"dictfetchall()": True, "MultiEmailField.clean()": True, "acme.fetch_all": False})
 
+    def test_a_directive_signatures_parameters_are_doc_local(self) -> None:
+        text = ".. class:: FileResponse(open_file, *args, as_attachment=False, **kwargs)\n\n   Reads ``open_file``.\n"
+        self.assertEqual({m.text: m.local for m in mentions.extract("docs/a.rst", text)},
+                         {"FileResponse": False, "open_file": True})
+
     def test_markdown_examples_define_names_too(self) -> None:
         text = ("```js\nconst fetcher = make()\n```\n```toml\nmax_retries = 3\n```\n"
                 "Pass `fetcher.run()` to `acme.start`; set `max_retries`.\n")

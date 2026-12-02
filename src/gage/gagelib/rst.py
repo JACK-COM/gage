@@ -37,6 +37,14 @@ OPTION = re.compile(r"^\s+:[\w-]+:")
 ADORNMENT = re.compile(r"^([=\-`:'\"~^_*+#<>.])\1{2,}\s*$")
 INTERSPHINX = re.compile(r"^[A-Za-z][\w-]*:(?!:)")
 COMMENT = re.compile(r"^(\s*)\.\.(?:\s|$)")
+PARAM = re.compile(r"^\s*\**([A-Za-z_]\w*)")
+
+
+def _params(signature: str) -> set[str]:
+    """The parameter names a directive's own signature declares (`FileResponse(open_file,
+    as_attachment=False)`): the doc names them, so citing one is not a claim about the code."""
+    inner = signature[signature.find("(") + 1:signature.rfind(")")] if "(" in signature else ""
+    return {m.group(1) for part in inner.split(",") if (m := PARAM.match(part))}
 
 
 def _indent(line: str) -> int:
@@ -141,6 +149,7 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
                 module = "" if not arg or arg.split()[0] == "None" else arg.split()[0]
                 continue
             if name in OBJECTS and arg:
+                local |= _params(arg)
                 target = re.split(r"[\s(]", arg, maxsplit=1)[0]
                 if name.startswith("auto") and module and "." not in target and name != "automodule":
                     target = f"{module}.{target}"

@@ -56,7 +56,10 @@ def configure(rst: dict[str, tuple[str, ...]], other: dict[str, tuple[str, ...]]
     _OTHER_DIRS.update(other or {})
     _EXCLUDES.clear()
     _EXCLUDES.update(excludes or {})
-    extra = [f"{d}/**/*{s}" if d else f"**/*{s}" for d, sufs in rst.items() for s in sufs]  # a superset: is_rst narrows
+    # A superset: is_rst narrows which of these are read, but the code search leaves them all
+    # out, so a name held only in a `requirements.txt` beside a `.txt` Sphinx tree reads as
+    # never seen (shown only under --unknown).
+    extra = [f"{d}/**/*{s}" if d else f"**/*{s}" for d, sufs in rst.items() for s in sufs]
     DOC_GLOBS[:] = [*_BASE_DOC_GLOBS, *extra]
     NOT_CODE_GLOBS[:] = [*DOC_GLOBS, *THIRD_PARTY_GLOBS, *RENDERED_DOC_GLOBS, *confs]
 
@@ -71,20 +74,53 @@ def _nearest(path: str, dirs: dict[str, tuple[str, ...]]) -> str | None:
     return max(held, key=len) if held else None
 
 
+def sphinx_pattern(pattern: str) -> re.Pattern[str]:
+    """A Sphinx `exclude_patterns` glob as Sphinx reads it (`sphinx.util.matching`): `**`
+    crosses `/`, `*` and `?` do not, and a leading `**/` also matches at the top."""
+    out, i = "", 0
+    while i < len(pattern):
+        c = pattern[i]
+        if pattern.startswith("**", i):
+            out, i = out + ".*", i + 2
+            continue
+        if c == "*":
+            out += "[^/]*"
+        elif c == "?":
+            out += "[^/]"
+        elif c == "[" and "]" in pattern[i + 1:]:
+            j = pattern.index("]", i + 1)
+            body = pattern[i + 1:j]
+            out += "[^" + re.escape(body[1:]) + "]" if body.startswith("!") else "[" + re.escape(body) + "]"
+            i = j
+        else:
+            out += re.escape(c)
+        i += 1
+    return re.compile(out + r"\Z")
+
+
+def _excluded(rel: str, d: str) -> bool:
+    """Whether a Sphinx directory's `exclude_patterns`, or a `_build` directory, rules out
+    `rel` or a directory above it, as Sphinx prunes an excluded directory whole."""
+    parts = rel.split("/")
+    if "_build" in parts[:-1]:
+        return True
+    pats = [sphinx_pattern(g.rstrip("/")) for g in _EXCLUDES.get(d, ())]
+    pats += [sphinx_pattern(g[3:].rstrip("/")) for g in _EXCLUDES.get(d, ()) if g.startswith("**/")]
+    return any(p.match("/".join(parts[:i])) for p in pats for i in range(1, len(parts) + 1))
+
+
 def is_rst(path: str) -> bool:
     """Whether `path` is read as reStructuredText: a `.rst`, or a suffix the nearest Sphinx
     conf.py above it names (Django's `.txt`), unless its `exclude_patterns`, a `_build`
-    directory or a project file name (`requirements.txt`) says it is no source."""
+    directory or, for a named suffix, a project file name (`requirements.txt`) rules it out."""
     low = path.lower()
-    if low.endswith(".rst"):
-        return True
     d = _nearest(path, _RST_DIRS)
+    rel = path[len(d) + 1:] if d else path
+    if low.endswith(".rst"):
+        return d is None or not _excluded(rel, d)
     if d is None or not low.endswith(_RST_DIRS[d]):
         return False
-    rel = path[len(d) + 1:] if d else path
-    if "_build/" in f"/{rel}" or NOT_SOURCES.match(posixpath.basename(rel)):
-        return False
-    return not any(fnmatchcase(rel, g) or fnmatchcase(rel, g.rstrip("/") + "/*") for g in _EXCLUDES.get(d, ()))
+    return not NOT_SOURCES.match(posixpath.basename(rel)) and not _excluded(rel, d)
 
 
 def is_doc(path: str) -> bool:
