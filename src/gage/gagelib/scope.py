@@ -59,8 +59,9 @@ def configure(rst: dict[str, tuple[str, ...]], other: dict[str, tuple[str, ...]]
     _OTHER_DIRS.update(other or {})
     _EXCLUDE_RES.clear()
     for d, globs in (excludes or {}).items():
-        # Sphinx's Matcher adds a leading `**/` pattern's tail, so it matches at the top too.
-        _EXCLUDE_RES[d] = tuple(sphinx_pattern(g) for g in (*globs, *(g[3:] for g in globs if g.startswith("**/"))))
+        # Doc discovery compiles the patterns as written (`compile_matchers`); only Sphinx's
+        # `Matcher`, used elsewhere, also matches a leading `**/` pattern's tail at the top.
+        _EXCLUDE_RES[d] = tuple(p for g in globs if (p := sphinx_pattern(g)) is not None)
     # A superset: is_rst narrows which of these are read, but the code search leaves them all
     # out, so a name held only in a `requirements.txt` beside a `.txt` Sphinx tree reads as
     # never seen (shown only under --unknown).
@@ -79,10 +80,10 @@ def _nearest(path: str, dirs: dict[str, tuple[str, ...]]) -> str | None:
     return max(held, key=len) if held else None
 
 
-def sphinx_pattern(pattern: str) -> re.Pattern[str]:
+def sphinx_pattern(pattern: str) -> re.Pattern[str] | None:
     """A Sphinx `exclude_patterns` glob as Sphinx reads it (`sphinx.util.matching`): `**`
-    crosses `/`, `*`, `?` and a class do not, a `]` first in a class is literal, and a
-    leading `**/` also matches at the top (see `_excluded`)."""
+    crosses `/`, `*`, `?` and a class do not, and a `]` first in a class is literal. None
+    for a pattern Sphinx itself could not compile."""
     out, i, n = "", 0, len(pattern)
     while i < n:
         c = pattern[i]
@@ -115,7 +116,10 @@ def sphinx_pattern(pattern: str) -> re.Pattern[str]:
                 out += f"[{stuff}]"
         else:
             out += re.escape(c)
-    return re.compile(out + r"\Z")
+    try:
+        return re.compile(out + r"\Z")
+    except re.error:
+        return None
 
 
 def _excluded(rel: str, d: str) -> bool:

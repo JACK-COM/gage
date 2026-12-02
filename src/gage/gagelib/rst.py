@@ -52,6 +52,8 @@ def _params(signature: str) -> set[str]:
             quote = "" if ch == quote else quote
         elif ch in "\"'":
             quote = ch
+        elif ch == "[" and not re.search(r"[\w\])]\s*$", inner[:k]):
+            continue  # an optional marker (`split([sep])`), not a subscript
         elif ch in "([{":
             depth += 1
         elif ch in ")]}":
@@ -60,7 +62,7 @@ def _params(signature: str) -> set[str]:
             parts.append(inner[start:k])
             start = k + 1
     parts.append(inner[start:])
-    return {m.group(1) for part in parts if (m := PARAM.match(part))}
+    return {m.group(1) for part in parts if (m := PARAM.match(part.lstrip(" []")))}
 
 
 def _indent(line: str) -> int:
@@ -188,7 +190,7 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
                 target = _target(m.group(3))
                 # `!` suppresses the link, and a style guide uses it for names that do not
                 # resolve (an illustration, another project, a removed API): judged as noisy.
-                unlinked = m.group(3).strip().lstrip("~").startswith("!")
+                unlinked = m.group(3).startswith("!")
                 if target and classify(target) and (noisy or not unlinked):
                     found.append((m.start(), target, unlinked))
         work = ROLE.sub(_blank, work)

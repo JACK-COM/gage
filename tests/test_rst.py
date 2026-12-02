@@ -89,9 +89,11 @@ class ExtractTest(unittest.TestCase):
         self.assertEqual(rst._params("foo(a, b=f(x, y), c: Dict[str, int]=None, *args, **kw) -> X"),
                          {"a", "b", "c", "args", "kw"})
         self.assertEqual(rst._params("foo(a[, b[, c]])"), {"a", "b", "c"})
+        self.assertEqual(rst._params("split([sep[, maxsplit]])"), {"sep", "maxsplit"})
+        self.assertEqual(rst._params("range([start,] stop[, step])"), {"start", "stop", "step"})
 
     def test_an_unlinked_role_is_read_only_when_noisy(self) -> None:
-        text = "See :attr:`!the_answer` and :meth:`~!acme.old` beside :func:`acme.live`.\n"
+        text = "See :attr:`!the_answer` and :meth:`!~acme.old` beside :func:`acme.live`.\n"
         self.assertEqual([t for _, t, _, _ in read(text)], ["acme.live"])
         self.assertEqual([(t, loud) for _, t, loud, _ in read(text, noisy=True)],
                          [("the_answer", True), ("acme.old", True), ("acme.live", False)])

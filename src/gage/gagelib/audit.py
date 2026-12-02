@@ -66,13 +66,15 @@ def read_docs(root: Path, docs: list[str], noisy: bool) -> tuple[list[mentions_m
 
 
 def stems(tracked: list[str]) -> set[str]:
-    """The file stems and directory names of tracked files outside the docs."""
+    """The module names tracked code files give: each code file's stem and the directories
+    holding one (`turtledemo`, `sorting_animate` from `turtledemo/sorting_animate.py`)."""
     out: set[str] = set()
     for t in tracked:
-        if not scope.is_doc(t):
-            parts = t.split("/")
+        parts = t.split("/")
+        stem, _, ext = parts[-1].rpartition(".")
+        if stem and ext in resolve.CODE_EXTS and not scope.is_doc(t):
             out.update(parts[:-1])
-            out.add(parts[-1].split(".", 1)[0])
+            out.add(stem)
     return out
 
 
@@ -84,7 +86,8 @@ def gather(root: Path, tracked: list[str], found: list[mentions_mod.Mention],
     want = resolve.words(found)
     present = repo.present(root, want, exclude=CODE_ONLY, rev=rev)
     # A module can live only as a file or directory name (`turtledemo/sorting_animate.py`).
-    present |= want & stems(tracked)
+    # Only an uncalled name: `test()` is a function, whatever `test/` holds.
+    present |= resolve.words([m for m in found if not m.text.endswith(")")]) & stems(tracked)
     in_code = repo.present(root, resolve.path_texts(found), exclude=CODE_ONLY, whole_word=False, rev=rev)
     subject = found if history_for is None else history_for
     removed = repo.removals(root, resolve.words(subject) - present, exclude=OWN_CODE, rev=rev)

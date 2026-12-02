@@ -76,11 +76,13 @@ class ConfigureTest(unittest.TestCase):
         for pat, path, hit in (("[a-c]/d", "b/d", True), ("[!a-z]*", "x", False), ("[!a-z]*", "-", True),
                                ("[!a-z]*", "/", False), ("[]x]", "x", True), ("[]x]", "]", True),
                                ("foo/", "foo", False), ("a/**/b", "a/x/b", True), ("*.txt", "d/x.txt", False)):
-            self.assertEqual(bool(scope.sphinx_pattern(pat).match(path)), hit, (pat, path))
+            p = scope.sphinx_pattern(pat)
+            self.assertEqual(bool(p and p.match(path)), hit, (pat, path))
+        self.assertIsNone(scope.sphinx_pattern("[!][]"))  # Sphinx cannot compile it either
 
     def test_exclude_patterns_match_as_sphinx_does(self) -> None:
         scope.configure({"docs": (".txt",)}, excludes={"docs": ("**/priv.txt", "*.tmp.txt", "old/**")})
-        for path, read in (("docs/priv.txt", False), ("docs/a/priv.txt", False), ("docs/x.tmp.txt", False),
+        for path, read in (("docs/priv.txt", True), ("docs/a/priv.txt", False), ("docs/x.tmp.txt", False),
                            ("docs/d/x.tmp.txt", True), ("docs/old/a/b.rst", False), ("docs/new.rst", True)):
             self.assertEqual(scope.is_rst(path), read, path)
 
