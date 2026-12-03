@@ -36,6 +36,7 @@ Gage reads Markdown and MDX docs, and works with any code beside them. Tested on
 - `scope` picks the docs
 - `mentions` finds the code-shaped text in them
 - `repo` is the only module that runs git
+- `locketroles` is the only module that runs `locket`, to learn a memory store's ledgers
 - `resolve` sorts each mention into a finding
 - `audit` and `check` are the two verbs
 - `report` prints them

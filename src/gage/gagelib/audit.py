@@ -163,7 +163,7 @@ def configure(root: Path, tracked: list[str], rev: str | None, quiet: bool = Fal
     rules = sphinx.rules(texts, scope.DOC_SUFFIXES)
     scope.configure(rules.rst, rules.other, tuple(rules.confs), rules.excludes)
     roles, locket_note = locketroles.roles(root)
-    ledgers, left_out = scope.configure_locket(roles, tracked)
+    ledgers, left_out = scope.configure_locket(roles, tracked, leave_out=rev in (None, repo.INDEX))
     notes = [*rules.notes, *([locket_note] if locket_note else [])]
     if roles is not None and (ledgers or left_out):
         notes.append(f"Locket store: {ledgers} ledger{'s' * (ledgers != 1)} read as history, "

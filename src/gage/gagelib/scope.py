@@ -45,9 +45,11 @@ _RST_DIRS: dict[str, tuple[str, ...]] = {}    # Sphinx directory -> extra suffix
 _OTHER_DIRS: dict[str, tuple[str, ...]] = {}  # Sphinx directory -> suffixes another parser reads
 _EXCLUDE_RES: dict[str, tuple[re.Pattern[str], ...]] = {}  # Sphinx directory -> its `exclude_patterns`, compiled
 # A Locket store's answer for one run (`configure_locket`): tracked Markdown docs its corpus
-# leaves out, and its ledgers. A path absent from both is judged by the rules below, so a
-# directory probe (`memory/x.md`) never reads as left out.
+# leaves out, the directories holding only such docs, and its ledgers. A directory probe
+# (`host/x.md`) reads as left out only under such a directory, so naming `host` reads it as
+# naming `vendor/x` does, while naming `memory` never brings in `memory/archive`.
 _LOCKET_OUT: set[str] = set()
+_LOCKET_OUT_DIRS: set[str] = set()
 _LOCKET_LEDGERS: set[str] = set()
 # Files a Sphinx directory holds under a source suffix that are never sources: a project's
 # `requirements.txt` or `LICENSE.txt` beside a root conf.py reading `.txt`.
@@ -77,17 +79,35 @@ def configure(rst: dict[str, tuple[str, ...]], other: dict[str, tuple[str, ...]]
     NOT_CODE_GLOBS[:] = [*DOC_GLOBS, *THIRD_PARTY_GLOBS, *RENDERED_DOC_GLOBS, *PROSE_SOURCE_GLOBS, *confs]
 
 
-def configure_locket(roles: dict[str, str] | None, tracked: list[str]) -> tuple[int, int]:
+def configure_locket(roles: dict[str, str] | None, tracked: list[str], leave_out: bool = True) -> tuple[int, int]:
     """Set one run's Locket rules from `locket roles` (None where no store is here): a
-    tracked `.md` doc the store does not read is left out as ignored, and a ledger is
-    history. Returns (ledgers, docs left out), for the note a run prints."""
+    ledger is history, and with `leave_out`, a tracked `.md` doc the store does not read is
+    left out as ignored. Returns (ledgers, docs left out), for the note a run prints.
+
+    Locket reads the work tree, so a run at a commit passes `leave_out=False`: a doc that
+    commit tracks and the work tree has since lost would otherwise read as outside the
+    store, and its drift would go unseen."""
     _LOCKET_OUT.clear()
+    _LOCKET_OUT_DIRS.clear()
     _LOCKET_LEDGERS.clear()
     if roles is None:
         return 0, 0
     _LOCKET_LEDGERS.update(p for p, r in roles.items() if r == "ledger")
-    _LOCKET_OUT.update(t for t in tracked if t.endswith(".md") and t not in roles)
+    if leave_out:
+        _LOCKET_OUT.update(t for t in tracked if t.endswith(".md") and t not in roles)
+        held = {d for t in tracked if t.endswith(".md") and t in roles for d in _parents(t)}
+        _LOCKET_OUT_DIRS.update(d for t in _LOCKET_OUT for d in _parents(t) if d not in held)
     return len(_LOCKET_LEDGERS), len(_LOCKET_OUT)
+
+
+def _parents(path: str) -> list[str]:
+    """Every directory above `path`, nearest last: `a/b/c.md` gives `a`, `a/b`."""
+    parts = path.split("/")[:-1]
+    return ["/".join(parts[:i]) for i in range(1, len(parts) + 1)]
+
+
+def _locket_out(path: str) -> bool:
+    return path in _LOCKET_OUT or posixpath.dirname(path) in _LOCKET_OUT_DIRS
 
 
 def _under_dir(path: str, d: str) -> bool:
@@ -248,7 +268,7 @@ def place(path: str, attrs: dict[str, str] | None = None) -> Verdict:
         return Verdict("not-doc", "not Markdown, MDX or reStructuredText")
     if a.get("gage-ignore") == "set":
         return Verdict("ignored", "the gage-ignore attribute is set")
-    if a.get("gage-ignore") != "unset" and path in _LOCKET_OUT:
+    if a.get("gage-ignore") != "unset" and a.get("gage-history") != "set" and _locket_out(path):
         return Verdict("ignored", "Locket: outside the store's corpus (`locket roles`); -gage-ignore reads it")
     if a.get("gage-ignore") != "unset" and third_party(path):
         return Verdict("third-party", "built-in: a vendored directory; -gage-ignore reads it")

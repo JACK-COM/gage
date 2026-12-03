@@ -16,7 +16,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "gage"))
 
-from gagelib import attrfile, cli, cliutil, fixture, locketroles, repo, resolve, scopecmd  # noqa: E402
+from gagelib import attrfile, cli, cliutil, fixture, locketroles, repo, resolve, scope, scopecmd  # noqa: E402
 
 
 def git(root: Path, *args: str) -> None:
@@ -285,7 +285,7 @@ class CliTest(TempRepo):
 
 class LocketTest(TempRepo):
     """A Locket store's ledgers read as history and files outside its corpus as ignored,
-    by asking `locket roles`; without Locket the built-in rules stand, with a note."""
+    by asking `locket roles`; without a usable answer the built-in rules stand, with a note."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -296,44 +296,80 @@ class LocketTest(TempRepo):
         self.bin.mkdir()
         locketroles.roles.cache_clear()
         self.addCleanup(locketroles.roles.cache_clear)
+        self.addCleanup(scope.configure_locket, None, [])
+
+    def answer(self, files: dict[str, str] | None = None, top: Path | None = None, **extra: object) -> None:
+        """A fake `locket` that answers `roles ROOT --json` with this JSON, and fails otherwise."""
+        body = {"version": 1, "root": str((top or self.root).resolve()), "trusted": True, "skipped": [],
+                "files": {"README.md": "durable", "LOG.md": "ledger"} if files is None else files, **extra}
+        (self.bin / "answer.json").write_text(json.dumps(body), encoding="utf-8")
+        self.fake_locket(f'[ "$1" = roles ] && [ "$2" = "{self.root.resolve()}" ] && [ "$3" = --json ] || exit 9\n'
+                         f'cat "{self.bin / "answer.json"}"')
 
     def fake_locket(self, body: str) -> None:
         exe = self.bin / "locket"
         exe.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
         exe.chmod(0o755)
 
-    def audit(self) -> tuple[set[str], str]:
+    def run_gage(self, *args: str) -> tuple[dict, str]:
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.dict(os.environ, {"PATH": f"{self.bin}{os.pathsep}/usr/bin{os.pathsep}/bin"}), \
                 redirect_stdout(out), redirect_stderr(err):
-            cli.main(["audit", "--all", "--json", "--root", str(self.root)])
-        return {f["doc"] for f in json.loads(out.getvalue())["findings"] if f["certain"]}, err.getvalue()
+            cli.main([*args, "--json", "--root", str(self.root)])
+        locketroles.roles.cache_clear()
+        return json.loads(out.getvalue()), err.getvalue()
+
+    def audit(self, *paths: str) -> tuple[set[str], str]:
+        got, err = self.run_gage("audit", *(paths or ("--all",)))
+        return {f["doc"] for f in got["findings"] if f["certain"]}, err
 
     def test_ledgers_are_history_and_non_corpus_docs_are_ignored(self) -> None:
-        root = json.dumps(str(self.root.resolve()))
-        self.fake_locket(f"""echo '{{"root": {root}, "files": {{"README.md": "durable", "LOG.md": "ledger"}}}}'""")
+        self.answer()
         docs, err = self.audit()
         self.assertEqual(docs, {"README.md"})
         self.assertIn("Locket store: 1 ledger read as history, 1 doc outside its corpus left out", err)
-        with mock.patch.dict(os.environ, {"PATH": f"{self.bin}{os.pathsep}/usr/bin{os.pathsep}/bin"}):
-            _, out, _ = CliTest.run_cli(self, "scope", "--root", str(self.root), "LOG.md", "host")
-        self.assertIn("Locket: a ledger", out)
+        # Naming a directory that holds only docs outside the store reads them, as naming vendor/x does.
+        self.assertEqual(self.audit("host")[0], {"host/state.md"})
 
-    def test_without_an_answer_the_built_in_rules_stand(self) -> None:
-        docs, err = self.audit()  # no locket on PATH
-        self.assertEqual(docs, {"README.md", "LOG.md", "host/state.md"})
-        self.assertIn("`locket` is not on PATH", err)
-        locketroles.roles.cache_clear()
-        self.fake_locket("echo 'usage: locket <command>' >&2; exit 2")  # a Locket without `roles`
-        docs, err = self.audit()
-        self.assertEqual(len(docs), 3)
-        self.assertIn("`locket roles` gave no answer", err)
-        locketroles.roles.cache_clear()
-        root = json.dumps(str(self.root.resolve()))
-        self.fake_locket(f"""echo '{{"root": {root}, "trusted": false, "files": {{"LOG.md": "ledger"}}}}'""")
-        docs, err = self.audit()
-        self.assertEqual(len(docs), 3)
-        self.assertIn("locket.json is not trusted", err)
+    def test_attributes_win_over_locket(self) -> None:
+        self.answer()
+        self.commit({".gitattributes": "host/** -gage-ignore\nLOG.md -gage-history\n"})
+        self.assertEqual(self.audit()[0], {"README.md", "LOG.md", "host/state.md"})
+        # An explicit history attribute on a doc outside the store makes it history, not ignored.
+        self.commit({".gitattributes": "host/** gage-history\n"})
+        got, _ = self.run_gage("audit", "--all")
+        self.assertEqual(got["history_left_out"], ["LOG.md", "host/state.md"])
+
+    def test_skipped_and_joined_files_are_placed(self) -> None:
+        # A file Locket's walk passes over is still a doc; a store above the root keys from its own root.
+        name = self.root.resolve().name
+        self.answer({f"{name}/README.md": "durable", f"{name}/LOG.md": "ledger", "/elsewhere/x.md": "durable"},
+                    top=self.root.parent, skipped=[str(self.root.resolve() / "host" / "state.md")])
+        self.assertEqual(self.audit()[0], {"README.md", "host/state.md"})
+
+    def test_a_check_at_a_commit_never_leaves_out_a_doc_the_work_tree_lost(self) -> None:
+        self.commit({"README.md": None})
+        self.answer({"LOG.md": "ledger"})
+        got, _ = self.run_gage("check", "HEAD~2..HEAD~1")
+        self.assertIn("README.md", {f["doc"] for f in got["flags"]})
+
+    def test_without_a_usable_answer_the_built_in_rules_stand(self) -> None:
+        everything = {"README.md", "LOG.md", "host/state.md"}
+        cases = [("", "`locket` is not on PATH"),
+                 ("echo 'usage: locket <command>' >&2; echo \"locket: unknown command 'roles'\" >&2; exit 2",
+                  "this Locket has no `roles`"),
+                 ("echo 'no corpus matches x' >&2; exit 1", "`locket roles` failed (no corpus matches x)"),
+                 ("echo not json", "unreadable JSON")]
+        for body, note in cases:
+            if body:
+                self.fake_locket(body)
+            docs, err = self.audit()
+            self.assertEqual((docs, note in err), (everything, True), body)
+        for extra, note in (({"trusted": False}, "locket.json is not trusted"),
+                            ({"version": 2}, "a shape this Gage does not read")):
+            self.answer(**extra)
+            docs, err = self.audit()
+            self.assertEqual((docs, note in err), (everything, True), extra)
 
 
 class ScopeWriteTest(TempRepo):
