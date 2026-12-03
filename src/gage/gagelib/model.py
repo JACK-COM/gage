@@ -31,3 +31,4 @@ class Facts:
     packages: set[str] = field(default_factory=set)          # the repository's own top-level package names
     ignored: set[str] = field(default_factory=set)           # dead path mentions .gitignore excludes
     foreign: set[str] = field(default_factory=set)           # dotted names whose drift is a namesake's
+    commented: set[str] = field(default_factory=set)         # names the code holds only in comments, never removed from code

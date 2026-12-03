@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,7 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "gage"))
 
-from gagelib import attrfile, cli, cliutil, fixture, locketroles, repo, resolve, scope, scopecmd  # noqa: E402
+from gagelib import attrfile, cli, cliutil, fixture, locketroles, repo, resolve, scope, scopecmd, structure  # noqa: E402
 
 
 def git(root: Path, *args: str) -> None:
@@ -399,6 +400,18 @@ class LocketTest(TempRepo):
         self.answer({f"{name}/README.md": "durable", f"{name}/LOG.md": "ledger", "/elsewhere/x.md": "durable"},
                     top=self.root.parent, skipped=[str(self.root.resolve() / "host" / "state.md")])
         self.assertEqual(self.audit()[0], {"README.md", "host/state.md"})
+
+    def test_skipped_files_may_come_root_relative(self) -> None:
+        # Locket 0.16.1 lists skipped files relative to its root, as it lists `files`.
+        self.answer(skipped=["host/state.md"])
+        self.assertEqual(self.audit()[0], {"README.md", "host/state.md"})
+
+    def test_a_walk_cut_short_reads_by_the_built_in_rules(self) -> None:
+        # A store past Locket's size limit gets roles for part of it: no answer beats half of one.
+        self.answer(complete=False)
+        docs, err = self.audit()
+        self.assertEqual(docs, {"README.md", "LOG.md", "host/state.md"})
+        self.assertIn("stopped at its size limit", err)
 
     def test_a_check_at_a_commit_never_leaves_out_a_doc_the_work_tree_lost(self) -> None:
         self.commit({"README.md": None})
@@ -1559,3 +1572,71 @@ class ShallowCloneTest(TempRepo):
         clone = self.shallow(3)
         self.assertEqual(repo.history_reach(clone), 2)
         self.assertIn("Drifted", self.audit(clone))
+
+
+@unittest.skipUnless(shutil.which("ast-grep"), "ast-grep is not on PATH")
+class CommentOnlyTest(TempRepo):
+    """A name the code now holds only in a comment or docstring is not live: the comment is
+    the stale doc. A string literal is not a comment, so a name looked up by text stays live.
+    Without ast-grep, Gage reads by text as before and says so."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.commit({"app.py": "def in_comment():\n    pass\n\ndef in_docstring():\n    pass\n\n"
+                               "def in_string():\n    pass\n\ndef kept():\n    pass\n",
+                     "README.md": "Call `in_comment`, `in_docstring`, `in_string` and `kept`.\n"})
+        self.commit({"app.py": "# in_comment was the old entry point.\n\ndef kept():\n"
+                               "    \"\"\"Replaces in_docstring.\"\"\"\n    return getattr(x, \"in_string\")\n"},
+                    "drop three")
+        self.drop = git_out(self.root, "rev-parse", "HEAD")
+
+    def audit(self) -> dict:
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            cli.main(["audit", "--all", "--json", "--root", str(self.root)])
+        return json.loads(out.getvalue())
+
+    def test_comment_and_docstring_do_not_keep_a_name_live(self) -> None:
+        got = self.audit()
+        drift = {f["text"]: f["commit"] for f in got["findings"] if f["certain"]}
+        self.assertEqual(drift, {"in_comment": self.drop, "in_docstring": self.drop})
+        self.assertTrue(got["structure"])
+
+    def test_without_ast_grep_the_comment_keeps_it_live_and_the_report_says_so(self) -> None:
+        with mock.patch.object(structure.shutil, "which", return_value=None):
+            got = self.audit()
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                cli.main(["audit", "--all", "--root", str(self.root)])
+        self.assertEqual({f["text"] for f in got["findings"] if f["certain"]}, set())
+        self.assertFalse(got["structure"])
+        self.assertIn("ast-grep is not installed", out.getvalue())
+
+    def test_a_name_only_prose_ever_held_is_checked_by_hand(self) -> None:
+        # Removing a comment or a string payload takes no code out: no date, no certainty.
+        self.commit({"notes.py": "# see the_concept\nX = 'the_payload'\n", "c.md": "`the_concept`, `the_payload`.\n"})
+        self.commit({"notes.py": "# the_concept, the_payload\n"}, "reword")
+        got = {f["text"]: f for f in self.audit()["findings"] if f["doc"] == "c.md"}
+        self.assertEqual({t: (f["kind"], f["certain"]) for t, f in got.items()},
+                         {"the_concept": ("commented-name", False), "the_payload": ("commented-name", False)})
+
+    def test_check_blocks_a_change_that_leaves_only_a_comment(self) -> None:
+        self.commit({"app.py": "def kept():\n    pass\n", "lib.py": "def lone_fn():\n    pass\n",
+                     "docs.md": "Use `lone_fn`.\n"}, "add lone")
+        self.commit({"lib.py": "# lone_fn used to live here\n"}, "drop lone_fn")
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            code = cli.main(["check", "HEAD~1..HEAD", "--json", "--root", str(self.root)])
+        self.assertEqual(code, 1)
+        self.assertIn(("docs.md", "lone_fn"), {(f["doc"], f["text"]) for f in json.loads(out.getvalue())["flags"]})
+
+    def test_a_comment_at_both_ends_of_a_change_is_not_blamed_on_it(self) -> None:
+        self.commit({"other.py": "x = 1\n"}, "unrelated")
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            code = cli.main(["check", "HEAD~1..HEAD", "--json", "--root", str(self.root)])
+        self.assertEqual(code, 0, out.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

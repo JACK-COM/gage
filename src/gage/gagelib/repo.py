@@ -432,6 +432,12 @@ def _grep_any(root: Path, words: list[str], whole_word: bool, rev: str | None,
 
 
 WORD = re.compile(r"[A-Za-z0-9_]+")
+# A removed line that reads as a comment: `//`, `/*`, a block comment's `*` line, or `#` that
+# is not a preprocessor directive, a Rust attribute or a shebang. Removing a comment takes no
+# name out of the code, so a name only ever mentioned in comments never dates: it reads as
+# never in the code, not as drift. SQL's `--` stays code: it is also a decrement and a flag.
+COMMENT_LINE = re.compile(r"\s*(?://|/\*|\*(?:\s|/|$)|#(?![\[!]|\s*(?:include|if|ifdef|ifndef|else|elif|endif|define"
+                          r"|undef|pragma|import|error|warning|line|region|endregion)\b))")
 
 
 def matches(root: Path, prefixes: Iterable[str], rev: str | None, exclude: Iterable[str]) -> list[str]:
@@ -450,6 +456,29 @@ def matches(root: Path, prefixes: Iterable[str], rev: str | None, exclude: Itera
         return out
     forms = {**{f"{p}{c}": p for p in words for c in "{%$"}, **{f"{q}{p}{q}": p for p in words for q in "\"'"}}
     return [f"{forms[f]}{{}}" for f in present(root, forms, exclude, whole_word=False, rev=rev)]
+
+
+def word_files(root: Path, words: Iterable[str], rev: str | None, exclude: Iterable[str],
+               whole_word: bool = True, *, own: bool = False) -> dict[str, set[str]]:
+    """For each of `words`, the tracked text files outside `exclude` holding it, as a whole
+    word or as plain text. Like `present`, one match per position: a word found only inside
+    a longer one at the same place is left out, so a caller reads a missing word as unknown."""
+    out: dict[str, set[str]] = {}
+    for batch in _batches(sorted(set(words))):
+        if _has_pcre(root):
+            body = "|".join(re.escape(w) for w in batch)
+            pattern = f"(?<![A-Za-z0-9_])(?:{body})(?![A-Za-z0-9_])" if whole_word else f"(?:{body})"
+            args, stdin = ["-I", "-o", "--null", "-P", "-e", pattern], None
+        else:
+            args = ["-I", "-o", "--null", "-F", "-f", "-"] + (["-w"] if whole_word else [])
+            stdin = "\n".join(batch) + "\n"
+        raw = _git(root, "grep", *args, *_at(rev), *_pathspec(exclude, own=own), ok=(0, 1), stdin=stdin)
+        for line in raw.decode("utf-8", "replace").splitlines():
+            path, _, hit = line.partition("\0")
+            if rev not in (None, INDEX):
+                path = path.split(":", 1)[1] if ":" in path else path
+            out.setdefault(hit, set()).add(path)
+    return out
 
 
 def literal_files(root: Path, literals: Iterable[str], rev: str | None, exclude: Iterable[str]) -> dict[str, set[str]]:
@@ -626,7 +655,7 @@ def _walk(root: Path, revs: list[str], spec: list[str], stdin: str | None, words
                 skip = path.endswith(DATA_FILES) and not path.endswith(CODE_DATA_NAMES)
             elif line.startswith("@@"):
                 in_hunk = True
-            elif in_hunk and not skip and line.startswith("-"):
+            elif in_hunk and not skip and line.startswith("-") and not COMMENT_LINE.match(line, 1):
                 hits = set(WORD.findall(line)) & pending
                 if hits:
                     with lock:

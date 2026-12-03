@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from . import mentions as mentions_mod
-from . import frontmatter, locketroles, repo, resolve, scope, sphinx, where
+from . import frontmatter, locketroles, repo, resolve, scope, sphinx, structure, where
 from .mentions import Mention
 from .model import Change, Facts
 
@@ -37,6 +37,7 @@ class AuditResult:
     reach: int | None = None  # commits a shallow clone holds; None when history is whole
     against_docs: dict[str, Path] = field(default_factory=dict)  # docs whose front matter names their own
     against_errors: list[str] = field(default_factory=list)      # front-matter values that name no repository
+    structure: bool = True  # ast-grep read the code's structure: names only in comments are not live
 
 
 class Plan(NamedTuple):
@@ -132,7 +133,11 @@ def gather(root: Path, tracked: list[str], found: list[mentions_mod.Mention],
     A name the working tree of a repository in `also` holds is present: a workspace's docs
     describe its nested projects, whose code the workspace's history never held."""
     want = resolve.words(found)
+    # A name held only in code comments is not live; it is drift only where the code held it
+    # outside comments until its dating commit (`code_removals`), else a person checks it.
     present = repo.present(root, want, exclude=CODE_ONLY, rev=rev)
+    commented = structure.comment_only(root, present, rev, CODE_ONLY)
+    present -= commented
     for n in also:
         present |= repo.present(n.root, want - present, exclude=n.code_only)
     # A module can live only as a file or directory name (`turtledemo/sorting_animate.py`).
@@ -140,11 +145,12 @@ def gather(root: Path, tracked: list[str], found: list[mentions_mod.Mention],
     # called mention holds gets no credit, since `present` is shared by every mention.
     called = resolve.words([m for m in found if m.text.endswith(")")])
     present |= (resolve.words([m for m in found if not m.text.endswith(")")]) - called) & stems(tracked)
-    in_code = repo.present(root, resolve.path_texts(found), exclude=CODE_ONLY, whole_word=False, rev=rev)
+    in_code = structure.present(root, resolve.path_texts(found), exclude=CODE_ONLY, whole_word=False, rev=rev)
     for n in also:
         in_code |= repo.present(n.root, resolve.path_texts(found) - in_code, exclude=n.code_only, whole_word=False)
     subject = found if history_for is None else history_for
-    own = repo.removals(root, resolve.words(subject) - present, exclude=OWN_CODE, rev=rev)
+    own = code_removals(root, repo.removals(root, resolve.words(subject) - present, exclude=OWN_CODE, rev=rev),
+                        commented)
     removed = dict(own)
     theirs: list[tuple[Nested, dict[str, Change]]] = []
     for n in also:  # the commit is the other repository's own, so only its history may read it
@@ -167,7 +173,26 @@ def gather(root: Path, tracked: list[str], found: list[mentions_mod.Mention],
     for n, got in theirs:
         odd |= foreign(n.root, subject, got, packages, n.code_only, n.own_code)
     return Facts(tracked, present, in_code, removed, history, assembled,
-                 packages, repo.ignored(root, dead), odd)
+                 packages, repo.ignored(root, dead), odd, commented - set(removed))
+
+
+def code_removals(root: Path, dated: dict[str, Change], commented: set[str]) -> dict[str, Change]:
+    """`dated`, less each commented name the dating commit's parent held nowhere outside
+    comments in a language the table reads: that removal took prose or markup out, never
+    known code. A name held as code until that commit left the code there, and a comment
+    still citing it is drift."""
+    by_sha: dict[str, set[str]] = {}
+    for w in commented & set(dated):
+        by_sha.setdefault(dated[w].sha, set()).add(w)
+    out = dict(dated)
+    for sha, words in by_sha.items():
+        try:
+            before = structure.code_held(root, words, f"{sha}~1", CODE_ONLY)
+        except repo.RepoError:  # a root commit: nothing before it held anything
+            before = set()
+        for w in words - before:
+            del out[w]
+    return out
 
 
 def built(root: Path, names: set[str], rev: str | None, never: frozenset[str] = frozenset(),
@@ -326,7 +351,7 @@ def run(root: Path, sel: scope.Scope, noisy: bool = False,
     for target, part in groups.items():
         findings += _resolve(root, tracked, part, also, target)
     return AuditResult(root, docs, found, findings, unreadable, skipped, left_out, scope.unread(tracked, sel),
-                       chosen, against, repo.history_reach(root), own, errors)
+                       chosen, against, repo.history_reach(root), own, errors, structure.available())
 
 
 def _resolve(root: Path, tracked: list[str], found: list[Mention], also: tuple[str, ...],

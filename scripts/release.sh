@@ -36,7 +36,8 @@ ceiling=800
 over="$(find "$src" -name "*.py" -not -path "*/__pycache__/*" -exec wc -l {} + | awk -v c="$ceiling" '$2 != "total" && $1 > c {print "  " $2 ": " $1}')"
 [[ -z "$over" ]] || { printf 'modules over %s lines:\n%s\n' "$ceiling" "$over" >&2; exit 1; }
 
-# the type check, tests/ and the selftest
+# a hand edit to a panoply-lib copy, then the type check, tests/ and the selftest
+"$repo/../panoply-lib/sync.sh" --check gage
 make -C "$repo" test
 
 sed -i.bak -E "s/^__version__ = \"[^\"]+\"/__version__ = \"$version\"/" "$src/gagelib/__init__.py" && rm "$src/gagelib/__init__.py.bak"

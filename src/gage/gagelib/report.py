@@ -41,6 +41,8 @@ def _why(f: Finding, never: str = "never in this repository") -> str:
         return f"this repository's own package `{f.mention.text.split('.', 1)[0]}` never had {f.missing}"
     if f.kind == "unknown-in-tree":
         return f"{never}, though {posixpath.dirname(f.mention.text.rstrip('/'))}/ is"
+    if f.kind == "commented-name":
+        return f"{part}is held only in code comments, and no commit read took it out of the code"
     if f.kind == "unknown-built":
         return f"{part}is never a literal, but the code builds names from its parts"
     if never.startswith("never"):
@@ -132,10 +134,13 @@ def text(r: AuditResult, unknown: bool = False) -> str:
     never = [f for f in r.findings if f.kind in ("unknown-name", "unknown-path") and not f.mention.noisy]
     own = [f for f in r.findings if f.kind in ("unknown-own", "unknown-in-tree") and not f.mention.noisy]
     assembled = [f for f in r.findings if f.kind == "unknown-built" and not f.mention.noisy]
+    commented = [f for f in r.findings if f.kind == "commented-name" and not f.mention.noisy]
     noisy = [f for f in r.findings if f.mention.noisy]
     out = [f"gage audit: {len(r.docs)} docs, {len(r.mentions)} mentions in {r.root}"
            + (f", resolved against {r.against} too" if r.against else ""),
-           *selection_lines(r.selection), *_history_note(r.history_left_out), *_reach_note(r), *_against_note(r)]
+           *selection_lines(r.selection), *_history_note(r.history_left_out), *_reach_note(r), *_against_note(r),
+           *([] if r.structure else ["ast-grep is not installed, so a name only a code comment holds reads as "
+                                      "live; install it to read code structure."])]
     never_in = _never(r)
     out += _section("Drifted: the code had it, the docs still say it", drift)
     out += _section("Possibly built at runtime: check by hand", generated)
@@ -152,8 +157,12 @@ def text(r: AuditResult, unknown: bool = False) -> str:
     if unknown:
         out += _section(f"{never_in[0].upper()}{never_in[1:]}: another system's name, or a typo", never, never_in)
         out += _section("Never a literal, but the code builds it from parts that remain: probably live", assembled)
+        out += _section("Held only in code comments, never removed from the code: check by hand", commented)
     elif never:
         out += ["", f"{never_in[0].upper()}{never_in[1:]}: {len(never)} names, mostly other systems' or typos; "
+                    "--unknown lists them."]
+    if commented and not unknown:
+        out += ["", f"Held only in code comments: {len(commented)} names, mostly concepts the comments discuss; "
                     "--unknown lists them."]
     out += _section("Unmarked names in prose, from --noisy (never blocking)", noisy)
     if r.unreadable:
@@ -189,6 +198,7 @@ def as_json(r: AuditResult) -> str:
         "selection": r.selection.as_dict() if r.selection else None,
         "against": str(r.against) if r.against else None,
         "history_commits": r.reach,
+        "structure": r.structure,
         "against_docs": {d: str(p) for d, p in sorted(r.against_docs.items())},
         "against_errors": r.against_errors,
     }, indent=2)

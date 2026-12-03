@@ -22,9 +22,16 @@ Homepage = "https://github.com/JACK-COM/gage"
 version = {attr = "gage.gagelib.__version__"}
 
 [tool.mypy]
-# `make typecheck`. gage.py puts its own directory on the path, so src/gage is the import root.
+# `make typecheck`. gage.py puts its own directory on the path, so src/gage is the import root;
+# the underscore modules are panoply-lib copies, checked in panoply-lib.
 python_version = "3.11"
 files = ["src/gage"]
+exclude = ['^src/gage/gagelib/_[a-z]']
 mypy_path = "src/gage"
 explicit_package_bases = true
 strict = true
+
+[[tool.mypy.overrides]]
+# Followed for its signatures only.
+module = ["gagelib._languages"]
+follow_imports = "skip"

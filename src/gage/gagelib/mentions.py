@@ -17,7 +17,7 @@ from dataclasses import dataclass, replace
 
 # Extensions that make a span a file path rather than a dotted name (`os.path` is a name,
 # `config.yml` a path). A closed list on purpose: an open `\.\w+$` reads `os.path` as a file.
-FILE_EXTS = frozenset(["py", "pyi", "js", "mjs", "cjs", "jsx", "ts", "tsx", "vue", "rb", "rake", "go", "java", "kt", "kts", "swift", "c", "h", "cc", "cpp", "hpp", "rs", "php", "cs", "css", "scss", "sass", "less", "html", "htm", "md", "mdx", "markdown", "rst", "txt", "json", "yml", "yaml", "toml", "ini", "cfg", "conf", "env", "sh", "bash", "zsh", "fish", "sql", "xml", "lock", "gradle", "plist", "csv", "tsv", "svg", "png", "jpg", "jpeg", "gif", "webp", "ico", "erb", "haml",
+FILE_EXTS = frozenset(["py", "pyi", "js", "mjs", "cjs", "mts", "cts", "jsx", "ts", "tsx", "vue", "rb", "rake", "go", "java", "kt", "kts", "swift", "c", "h", "cc", "cpp", "hpp", "rs", "php", "cs", "css", "scss", "sass", "less", "html", "htm", "md", "mdx", "markdown", "rst", "txt", "json", "yml", "yaml", "toml", "ini", "cfg", "conf", "env", "sh", "bash", "zsh", "fish", "sql", "xml", "lock", "gradle", "plist", "csv", "tsv", "svg", "png", "jpg", "jpeg", "gif", "webp", "ico", "erb", "haml",
                        # certificates and archives, never code (`key`, `log` and `pub` stay names: `settings.key`)
                        "pem", "crt", "cer", "csr", "p12", "pfx", "der", "jks", "pdf", "zip", "gz", "tgz",
                        # data, media, fonts and office files a doc names as files (`volcano.tif`, `tnsnames.ora`)

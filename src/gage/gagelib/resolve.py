@@ -11,6 +11,7 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from . import _languages
 from .mentions import Mention
 from .model import Change, Facts
 
@@ -32,7 +33,7 @@ PLACEHOLDER_NAME = re.compile(
 class Finding:
     mention: Mention
     kind: str              # "removed-name", "removed-path", "generated-name", "foreign-name", "ambiguous-path",
-                           # "vendored-name",
+                           # "vendored-name", "commented-name",
                            # "placeholder-name", or "shadowed-path" (which audit.shadowed adds),
                            # "unknown-name", "unknown-own", "unknown-built", "unknown-in-tree" or
                            # "unknown-path"
@@ -160,8 +161,10 @@ CONTAINERS = ("src", "lib", "packages", "crates", "pkg", "modules")
 NOT_PACKAGES = frozenset(["tests", "test", "testing", "docs", "doc", "scripts", "script", "examples", "example",
                           "bench", "benches", "benchmarks", "tools", "e2e", "fixtures", "ci", "build", "dist",
                           "bin", "playground", "samples", "sample", "demo", "demos", "hack", "internal"])
+# Every extension the language table reads is code, so a row it gains is code here too.
 CODE_EXTS = frozenset(["py", "pyi", "js", "mjs", "cjs", "jsx", "ts", "tsx", "vue", "rb", "go", "java", "kt",
-                       "swift", "c", "h", "cc", "cpp", "hpp", "rs", "php", "cs", "scala", "ex", "exs", "dart"])
+                       "swift", "c", "h", "cc", "cpp", "hpp", "rs", "php", "cs", "scala", "ex", "exs", "dart",
+                       "kts", "mts", "cts", "rake", *_languages.BY_EXT])
 
 
 def packages(tracked: Iterable[str]) -> set[str]:
@@ -288,6 +291,10 @@ def resolve(mentions: list[Mention], facts: Facts) -> list[Finding]:
             out.append(Finding(m, "foreign-name", drifted, facts.removed[drifted]))
         elif drifted:
             out.append(Finding(m, "removed-name", drifted, facts.removed[drifted]))
+        elif commented := next((s for s in gone if s in facts.commented), None):
+            # Only code comments hold it, and no commit took it out of the code: a concept the
+            # comments discuss, or a name gone before the history read.
+            out.append(Finding(m, "commented-name", commented))
         elif "." in m.text and m.text.split(".", 1)[0] in facts.packages:
             out.append(Finding(m, "unknown-own", gone[0]))
         elif gone[0] in facts.built:

@@ -15,7 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import audit, repo, resolve, scope, where
+from . import audit, repo, resolve, scope, structure, where
 from . import mentions as mentions_mod
 
 
@@ -62,9 +62,9 @@ def _introduced(findings: list[resolve.Finding], present_head: set[str], root: P
             for f in findings if f.mention.kind == "name"}
     paths = [f.mention for f in findings if f.mention.kind == "path"]
     # only the base's own code: a vendor bump that drops a cited name adds no drift
-    present = repo.present(root, {s for segs in gone.values() for s in segs}, exclude=audit.OWN_CODE, rev=base,
-                           own=True)
-    in_code = repo.present(root, resolve.path_texts(paths), exclude=audit.CODE_ONLY, whole_word=False, rev=base)
+    present = structure.present(root, {s for segs in gone.values() for s in segs}, exclude=audit.OWN_CODE, rev=base,
+                                own=True)
+    in_code = structure.present(root, resolve.path_texts(paths), exclude=audit.CODE_ONLY, whole_word=False, rev=base)
     base_files = repo.tracked(root, base)
     dead_at_base = set(resolve.dead_paths(paths, base_files, in_code))
     # A name finding reports the segment this change took away, which need not be its first

@@ -1,5 +1,8 @@
 pre-commit:
   commands:
+    # Copies of panoply-lib files are generated: a hand edit to one fails here.
+    panoply-lib:
+      run: ../panoply-lib/sync.sh --check gage
     tests:
       run: python3 -m unittest discover -s tests -t . && python3 src/gage/gage.py selftest
     typecheck:
