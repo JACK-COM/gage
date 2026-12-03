@@ -141,9 +141,13 @@ def gather(root: Path, tracked: list[str], found: list[mentions_mod.Mention],
     for n in also:
         in_code |= repo.present(n.root, resolve.path_texts(found) - in_code, exclude=n.code_only, whole_word=False)
     subject = found if history_for is None else history_for
-    removed = repo.removals(root, resolve.words(subject) - present, exclude=OWN_CODE, rev=rev)
-    for n in also:  # the commit is the nested repository's own
-        removed |= repo.removals(n.root, resolve.words(subject) - present - set(removed), exclude=n.own_code)
+    own = repo.removals(root, resolve.words(subject) - present, exclude=OWN_CODE, rev=rev)
+    removed = dict(own)
+    theirs: list[tuple[Nested, dict[str, Change]]] = []
+    for n in also:  # the commit is the other repository's own, so only its history may read it
+        got = repo.removals(n.root, resolve.words(subject) - present - set(removed), exclude=n.own_code)
+        removed |= got
+        theirs.append((n, got))
     history = []
     if resolve.dead_paths(subject, tracked, in_code):
         history = repo.path_changes(root, rev) + [c for n in also if n.outside for c in repo.path_changes(n.root)]
@@ -151,11 +155,18 @@ def gather(root: Path, tracked: list[str], found: list[mentions_mod.Mention],
     never = resolve.words(subject) - present - set(removed)
     dead = [resolve.bare_path(m) for m in resolve.dead_paths(found, tracked, in_code)]
     packages = resolve.packages(tracked)
-    return Facts(tracked, present, in_code, removed, history, built(root, {*removed, *never}, rev, frozenset(never)),
-                 packages, repo.ignored(root, dead), foreign(root, subject, removed, packages))
+    assembled = built(root, {*removed, *never}, rev, frozenset(never))
+    for n in also:
+        assembled |= built(n.root, {*removed, *never} - assembled, None, frozenset(never), n.code_only)
+    odd = foreign(root, subject, own, packages)
+    for n, got in theirs:
+        odd |= foreign(n.root, subject, got, packages, n.code_only, n.own_code)
+    return Facts(tracked, present, in_code, removed, history, assembled,
+                 packages, repo.ignored(root, dead), odd)
 
 
-def built(root: Path, names: set[str], rev: str | None, never: frozenset[str] = frozenset()) -> set[str]:
+def built(root: Path, names: set[str], rev: str | None, never: frozenset[str] = frozenset(),
+          code_only: tuple[str, ...] | None = None) -> set[str]:
     """Which of `names` a template in the code at `rev` can produce from a word the code
     holds, or, for the `never` names no commit ever held whole, which split into literals a
     library joins with `_`. A removed name was once a literal, so two quoted pieces that
@@ -163,9 +174,10 @@ def built(root: Path, names: set[str], rev: str | None, never: frozenset[str] = 
     prefixes = {pre for name in names for pre, _ in resolve.splits(name)}
     if not prefixes:
         return set()
-    shapes = resolve.templates(repo.matches(root, prefixes, rev, CODE_ONLY), prefixes)
+    code_only = tuple(CODE_ONLY) if code_only is None else code_only
+    shapes = resolve.templates(repo.matches(root, prefixes, rev, code_only), prefixes)
     needed = {w for name in names for w in resolve.fills(name, shapes)}
-    words = repo.present(root, needed, exclude=CODE_ONLY, rev=rev) if needed else set()
+    words = repo.present(root, needed, exclude=code_only, rev=rev) if needed else set()
     out = {name for name in names if resolve.assemblable(name, shapes, words)}
     # Pieces a library joins with `_` (a metric's namespace, subsystem and name), each an
     # exact quoted literal: `"tempo"`, `"distributor"`, `"attributes_truncated_total"`.
@@ -173,7 +185,7 @@ def built(root: Path, names: set[str], rev: str | None, never: frozenset[str] = 
     # The pieces must share a file: `"user"`, `"id"` and `"count"` as keys of unrelated
     # dicts are found somewhere in nearly any repository.
     quoted = {f"{q}{p}{q}" for js in rest.values() for j in js for p in j for q in "\"'"}
-    where = repo.literal_files(root, quoted, rev, CODE_ONLY) if quoted else {}
+    where = repo.literal_files(root, quoted, rev, code_only) if quoted else {}
     files = {p: where.get(f'"{p}"', set()) | where.get(f"'{p}'", set()) for js in rest.values() for j in js for p in j}
     return out | {name for name, js in rest.items() if any(set.intersection(*(files[p] for p in j)) for j in js)}
 
@@ -227,21 +239,24 @@ def _read_text(path: Path) -> str | None:
         return None
 
 
-def foreign(root: Path, mentions: list[Mention], removed: dict[str, Change], packages: set[str]) -> set[str]:
+def foreign(root: Path, mentions: list[Mention], removed: dict[str, Change], packages: set[str],
+            code_only: tuple[str, ...] | None = None, own_code: tuple[str, ...] | None = None) -> set[str]:
     """Dotted names under a module-like qualifier whose drifted segment the code held only in
     files no path of which names the qualifier, where the code imports the qualifier as a
     module: `httplib.IncompleteRead` after a vendored urllib3's IncompleteRead left. Which
     one the doc means is not decidable, so a person checks. A qualifier the code never
     imports (`client.send()`, a config section `query_frontend.search.x`) is the repository's
     own, so its drift stays certain."""
+    code_only = tuple(CODE_ONLY) if code_only is None else code_only
+    own_code = tuple(OWN_CODE) if own_code is None else own_code
     out: set[str] = set()
     for m in mentions:
         seg = next((s for s in m.segments if s in removed), None)
         qualifier = resolve.module_qualifier(m, seg, packages) if seg else None
         if qualifier and seg and m.text not in out:
             rev = f"{removed[seg].sha}~1"
-            held = repo.holders(root, seg, rev, OWN_CODE)
-            if held and not resolve.held_under(qualifier, held) and repo.imports(root, qualifier, rev, tuple(CODE_ONLY)):
+            held = repo.holders(root, seg, rev, own_code)
+            if held and not resolve.held_under(qualifier, held) and repo.imports(root, qualifier, rev, code_only):
                 out.add(m.text)
     return out
 

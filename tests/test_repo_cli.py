@@ -594,7 +594,8 @@ class AgainstTest(TempRepo):
 
     def setUp(self) -> None:
         super().setUp()
-        self.commit({"notes/app.md": "Call `kept()` and `gone()` in `src/app.py`; `src/old.py` once held `gone()`.\n"})
+        self.commit({"notes/app.md": "Call `kept()` and `gone()` in `src/app.py`; `src/old.py` once held `gone()`. "
+                                     "`nowhere()` never was.\n"})
         other = tempfile.TemporaryDirectory()
         self.addCleanup(other.cleanup)
         self.app = Path(other.name)
@@ -624,9 +625,36 @@ class AgainstTest(TempRepo):
         self.assertNotIn("src/app.py", {f["text"] for f in got["findings"]})
         self.assertEqual(got["against"], str(self.app.resolve()))
 
-    def test_the_repository_itself_is_refused(self) -> None:
+    def test_the_repository_itself_and_a_subdirectory_are_refused(self) -> None:
         self.assertEqual(self.audit("--against", str(self.root))[0], 2)
         self.assertEqual(self.audit("--against", str(Path(self.tmp.name) / "nowhere"))[0], 2)
+        self.assertEqual(self.audit("--against", str(self.app / "src"))[0], 2)
+
+    def test_the_other_repositorys_history_and_code_answer_its_own_questions(self) -> None:
+        # A dotted name it removed reads its history, never this repository's; a name its code
+        # builds from parts reads as probably live.
+        (self.app / "src/net.py").write_text("import httplib\n\nclass IncompleteRead:\n    pass\n")
+        (self.app / "src/tools.py").write_text("def run():\n    pass\n\nNAME = \"tool_%s\" % run\n")
+        commit_all(self.app, "three")
+        (self.app / "src/net.py").write_text("import httplib\n")
+        commit_all(self.app, "four")
+        self.commit({"notes/net.md": "Catch `httplib.IncompleteRead`; call `tool_run()`.\n"})
+        code, got = self.audit("--against", str(self.app))
+        kinds = {f["text"]: f["kind"] for f in got["findings"] if f["doc"] == "notes/net.md"}
+        self.assertEqual(code, 0)
+        self.assertEqual(kinds.get("tool_run()"), "unknown-built")
+        self.assertIn("httplib.IncompleteRead", kinds)
+
+    def test_the_text_names_the_other_repository(self) -> None:
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            cli.main(["audit", "notes", "--unknown", "--root", str(self.root), "--against", str(self.app)])
+        self.assertIn(f"resolved against {self.app.resolve()} too", out.getvalue())
+        self.assertIn("Never in this repository or the one it is audited against: another system's name", out.getvalue())
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            cli.main(["audit", "notes", "--plan", "--root", str(self.root), "--against", str(self.app)])
+        self.assertIn(f"resolved against {self.app.resolve()} too", out.getvalue())
 
 
 class ScopeWriteTest(TempRepo):

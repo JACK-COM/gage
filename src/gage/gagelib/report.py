@@ -71,6 +71,10 @@ def _section(title: str, rows: list[Finding]) -> list[str]:
     return ["", f"{title}: {len(rows)}", *(_line(f) for f in ordered)]
 
 
+def _here(r: AuditResult) -> str:
+    return "this repository or the one it is audited against" if r.against else "this repository"
+
+
 def text(r: AuditResult, unknown: bool = False) -> str:
     """The audit for a person. Names never in this repository are mostly other systems'
     (a sibling repository, a library, a service), so they are counted, and listed only
@@ -92,13 +96,13 @@ def text(r: AuditResult, unknown: bool = False) -> str:
     out += _section("A bare name that matches only a path deleted deep in the tree: check by hand", bare)
     out += _section("Drift under another project's module name: check by hand", foreign)
     out += _section("Drift a removal note cites, likely on purpose: check by hand", noted)
-    out += _section("Never in this repository, though it names this repository's own package or directory: "
+    out += _section(f"Never in {_here(r)}, though it names its own package or directory: "
                     "check by hand", own)
     if unknown:
-        out += _section("Never in this repository: another system's name, or a typo", never)
+        out += _section(f"Never in {_here(r)}: another system's name, or a typo", never)
         out += _section("Never a literal, but the code builds it from parts that remain: probably live", assembled)
     elif never:
-        out += ["", f"Never in this repository: {len(never)} names, mostly other systems' or typos; --unknown lists them."]
+        out += ["", f"Never in {_here(r)}: {len(never)} names, mostly other systems' or typos; --unknown lists them."]
     out += _section("Unmarked names in prose, from --noisy (never blocking)", noisy)
     if r.unreadable:
         out += ["", f"Not read (unreadable, or not UTF-8 text): {', '.join(r.unreadable)}"]
