@@ -100,8 +100,10 @@ def _kept_on_rewrite(root: Path, base: str, base_files: set[str], candidates: li
         return set()
     texts = repo.read_many(root, docs, base)
     cited: dict[str, list[set[str]]] = {}
+    in_code = structure.mentions_in({d: t for d, t in texts.items() if structure.language_of(d)})
     for d, t in texts.items():
-        cited[d] = [set(m.segments) for m in mentions_mod.extract(d, t) if m.kind == "name"]
+        found = [m for m in in_code if m.doc == d] if structure.language_of(d) else mentions_mod.extract(d, t)
+        cited[d] = [set(m.segments) for m in found if m.kind == "name"]
     flat = {d: " ".join(t.split()) for d, t in texts.items()}
     kept = set()
     for f in candidates:
@@ -138,7 +140,8 @@ def select_both(root: Path, base: str, head: str, sel: scope.Scope, docs: list[s
     return replace(at_head, docs=sorted(chosen), doubt=doubt), at_base
 
 
-def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...] = ()) -> CheckResult:
+def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...] = (),
+        comments: bool = True) -> CheckResult:
     """The flags a change from `base` to `head` raises. Names and paths in the nested
     repositories `also` resolve against their working trees and date by their history;
     their own docs are not checked, since the change never touched them."""
@@ -159,6 +162,13 @@ def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...
         if doc in texts:
             found.extend(mentions_mod.extract(doc, texts[doc]))
     added = repo.added_lines(root, base, head, scope.DOC_GLOBS)
+    if comments and structure.available():
+        # A code comment is a doc the code carries: its backticked names resolve like a doc's.
+        code = [p for p in structure.own_code(root, head) if sel.is_whole_repo() or scope._under(p, sel.paths)]
+        code_texts = repo.read_many(root, code, head)
+        found += structure.mentions_in(code_texts)
+        texts = {**texts, **code_texts}
+        added |= repo.added_lines(root, base, head, structure.CODE_GLOBS)
     on_added_lines = [m for m in found if m.line in added.get(m.doc, set())]
     # A doc path into a nested repository (`api/app/main.py`) resolves against its files.
     reach = tracked + [d + t for d in also for t in repo.tracked(root / d)]

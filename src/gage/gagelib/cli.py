@@ -86,7 +86,7 @@ def cmd_audit(a: argparse.Namespace) -> int:
             return 3
     if nested and not a.nested:
         _nested_note(nested)
-    result = audit.run(root, sel, noisy=a.noisy, planned=planned, also=also, against=against)
+    result = audit.run(root, sel, noisy=a.noisy, planned=planned, also=also, against=against, comments=a.comments)
     for d, p in inner_plans.items():
         result = audit.nest(result, audit.run(root / d, inner, noisy=a.noisy, planned=p), d)
     if chosen:
@@ -133,7 +133,8 @@ def cmd_check(a: argparse.Namespace) -> int:
         raise UsageError(f"cannot check {a.range!r}: {e}") from e
     sel = _selector(a, root)
     # Probed only on request: check runs in hooks and CI, where the note would be noise.
-    result = check.run(root, base, head, sel, tuple(repo.ignored_repositories(root)) if a.nested else ())
+    result = check.run(root, base, head, sel, tuple(repo.ignored_repositories(root)) if a.nested else (),
+                       comments=a.comments)
     if result.selection and not result.emptied:
         judge_selection(root, sel, repo.tracked(root, head), result.selection, a.allow_empty, rev=head)
     if result.emptied and a.allow_empty:
@@ -309,6 +310,12 @@ def parser() -> argparse.ArgumentParser:
         help="also judge unmarked names in prose (never blocking)",
     )
     a.add_argument(
+        "--no-comments",
+        dest="comments",
+        action="store_false",
+        help="leave out backticked names in code comments and docstrings, read when ast-grep is installed",
+    )
+    a.add_argument(
         "--unknown",
         action="store_true",
         help="list names never in this repository (other systems' names, typos); counted otherwise",
@@ -376,6 +383,12 @@ def parser() -> argparse.ArgumentParser:
         "--history",
         action="store_true",
         help="also read changelogs, release notes and blogs",
+    )
+    c.add_argument(
+        "--no-comments",
+        dest="comments",
+        action="store_false",
+        help="leave out backticked names in code comments and docstrings, read when ast-grep is installed",
     )
     c.add_argument("--json", action="store_true", help="print flags as JSON")
     c.add_argument(

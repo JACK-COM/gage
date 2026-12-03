@@ -335,7 +335,7 @@ def against_of(root: Path, docs: list[str]) -> tuple[dict[str, Path], list[str]]
 
 def run(root: Path, sel: scope.Scope, noisy: bool = False,
         planned: Plan | None = None,
-        also: tuple[str, ...] = (), against: Path | None = None) -> AuditResult:
+        also: tuple[str, ...] = (), against: Path | None = None, comments: bool = True) -> AuditResult:
     """The audit of `root`'s docs. Names and paths in the nested repositories `also`
     (directories relative to `root`) count as present, and so do those of the repository
     `against`, whose history dates what it removed: for docs that describe code kept there.
@@ -343,6 +343,10 @@ def run(root: Path, sel: scope.Scope, noisy: bool = False,
     that one instead."""
     tracked, docs, left_out, chosen = planned or plan(root, sel)
     found, unreadable, skipped = read_docs(root, docs, noisy)
+    if comments:
+        # A code comment is a doc the code carries: its backticked names resolve like a doc's.
+        code = [p for p in structure.own_code(root) if sel.is_whole_repo() or scope._under(p, sel.paths)]
+        found += structure.comment_mentions(root, code)
     own, errors = against_of(root, docs)
     groups: dict[Path | None, list[Mention]] = {}
     for m in found:

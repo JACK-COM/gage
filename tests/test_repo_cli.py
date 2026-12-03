@@ -1516,10 +1516,6 @@ class FirstCommitTest(unittest.TestCase):
             self.assertIn("never_written", out.getvalue())
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ShallowCloneTest(TempRepo):
     """A shallow clone holds only its newest commits, so a name absent from them may have
     left the code before its oldest one: the report says "not in the last N commits", and
@@ -1636,6 +1632,50 @@ class CommentOnlyTest(TempRepo):
         with redirect_stdout(out), redirect_stderr(io.StringIO()):
             code = cli.main(["check", "HEAD~1..HEAD", "--json", "--root", str(self.root)])
         self.assertEqual(code, 0, out.getvalue())
+
+
+
+@unittest.skipUnless(shutil.which("ast-grep"), "ast-grep is not on PATH")
+class CommentMentionTest(TempRepo):
+    """A code comment is a doc the code carries: a backticked name in a comment or docstring
+    resolves like a doc's, in audit and check, except on doctest lines, which are examples."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.commit({"lib.py": "def old_fn():\n    pass\n\ndef kept_fn():\n    pass\n"})
+        self.commit({"lib.py": "def kept_fn():\n    pass\n",
+                     "use.py": 'def go():\n    """Calls `kept_fn`, not `old_fn`.\n\n    >>> `doc_only_fn`\n    """\n'
+                               "    # see `old_fn` too\n    kept_fn()\n"}, "drop old_fn")
+
+    def gage(self, *args: str) -> tuple[int, dict]:
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            code = cli.main([*args, "--json", "--root", str(self.root)])
+        return code, json.loads(out.getvalue())
+
+    def test_audit_reads_comments_and_docstrings_but_not_doctest_lines(self) -> None:
+        _, got = self.gage("audit", "--all")
+        found = {(f["doc"], f["line"], f["text"], f["certain"]) for f in got["findings"]}
+        self.assertEqual(found, {("use.py", 2, "old_fn", True), ("use.py", 6, "old_fn", True)})
+
+    def test_no_comments_leaves_them_out(self) -> None:
+        _, got = self.gage("audit", "--all", "--no-comments")
+        self.assertEqual(got["findings"], [])
+
+    def test_check_blocks_a_change_that_removes_a_name_a_comment_cites(self) -> None:
+        self.commit({"lib.py": "def kept_fn():\n    pass\n\ndef new_fn():\n    pass\n",
+                     "use.py": "# calls `new_fn`\nnew_fn()\n"}, "add new_fn")
+        self.commit({"lib.py": "def kept_fn():\n    pass\n", "use.py": "# calls `new_fn`\n"}, "drop new_fn")
+        code, got = self.gage("check", "HEAD~1..HEAD")
+        self.assertEqual(code, 1)
+        self.assertIn(("use.py", "new_fn"), {(f["doc"], f["text"]) for f in got["flags"]})
+
+    def test_check_flags_a_new_comment_citing_a_removed_name(self) -> None:
+        self.commit({"other.py": "# like `old_fn` did\nx = 1\n"}, "cite old_fn")
+        _, got = self.gage("check", "HEAD~1..HEAD")
+        self.assertIn(("other.py", "old_fn"), {(f["doc"], f["text"]) for f in got["flags"]})
+        _, quiet = self.gage("check", "HEAD~1..HEAD", "--no-comments")
+        self.assertEqual(quiet["flags"], [])
 
 
 if __name__ == "__main__":

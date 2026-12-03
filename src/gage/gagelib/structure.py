@@ -17,11 +17,14 @@ from pathlib import Path
 from typing import Any
 
 from . import _languages as table
-from . import repo
+from . import mentions as mentions_mod
+from . import repo, scope
 
 # ast-grep takes every path on its command line; this keeps one call inside any OS's limit.
 FILES_PER_SCAN = 400
 SCAN_SECONDS = 300
+# Pathspec globs for every file the language table reads.
+CODE_GLOBS = tuple(f"**/*.{e}" for e in sorted(table.BY_EXT))
 
 
 def available() -> bool:
@@ -155,3 +158,40 @@ def present(root: Path, words: Iterable[str], exclude: Iterable[str], whole_word
     """`repo.present`, less the words the code holds only in comments and docstrings."""
     found = repo.present(root, words, exclude=exclude, whole_word=whole_word, rev=rev, own=own)
     return found - comment_only(root, found, rev, exclude, whole_word, own=own)
+
+
+# A doctest or REPL line in a docstring is an example, as a fenced block is in a doc.
+_EXAMPLE = re.compile(r"^\s*(?:>>>|\.\.\.)(?:\s|$)")
+
+
+def own_code(root: Path, rev: str | None = repo.WORKTREE) -> list[str]:
+    """The files of the repository's own code at `rev` the language table reads: no docs, no
+    files .gitattributes marks vendored or generated (read from the work tree, as git does)."""
+    raw = repo._git(root, "ls-files", "-z", *repo._pathspec(scope.NOT_CODE_GLOBS, own=True))
+    own = [p for p in raw.decode("utf-8", "replace").split("\0") if p and language_of(p)]
+    return own if rev is repo.WORKTREE else sorted(set(own) & set(repo.tracked(root, rev)))
+
+
+def comment_mentions(root: Path, paths: list[str], rev: str | None = repo.WORKTREE) -> list[mentions_mod.Mention]:
+    """Backticked names and paths in the comments and docstrings of `paths` at `rev`, each a
+    mention whose doc is the code file: a comment is a doc the code carries."""
+    return mentions_in(texts(root, paths, rev)) if paths and available() else []
+
+
+def mentions_in(files: dict[str, str]) -> list[mentions_mod.Mention]:
+    """`comment_mentions` over texts already read (path to text). Doctest lines are examples
+    and are skipped."""
+    if not files or not available():
+        return []
+    hits, _ = _scan_all({lang: table.comment_rules(lang) for lang in {language_of(p) for p in files} if lang}, files)
+    out: list[mentions_mod.Mention] = []
+    for h in hits:
+        first = h["range"]["start"]["line"] + 1
+        for i, line in enumerate(h["text"].splitlines()):
+            if _EXAMPLE.match(line):
+                continue
+            for m in mentions_mod.SPAN.finditer(line):
+                kind = mentions_mod.classify(m.group(2))
+                if kind:
+                    out.append(mentions_mod.Mention(h["file"], first + i, mentions_mod.LINE_SUFFIX.sub("", m.group(2).strip()), kind))
+    return sorted(set(out), key=lambda m: (m.doc, m.line, m.text))
