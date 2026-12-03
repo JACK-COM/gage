@@ -5,8 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import posixpath
-from xml.sax.saxutils import escape, quoteattr
 from datetime import datetime, timezone
+from xml.sax.saxutils import escape, quoteattr
 from typing import TYPE_CHECKING
 
 from .where import describe
@@ -113,7 +113,7 @@ def _against_note(r: AuditResult) -> list[str]:
     if r.against_docs:
         repos = sorted({str(p) for ps in r.against_docs.values() for p in ps})
         shown = ", ".join(repos[:3]) + (", …" if len(repos) > 3 else "")
-        out.append(f"{len(r.against_docs)} doc{'s' * (len(r.against_docs) != 1)} resolved against the repository "
+        out.append(f"{len(r.against_docs)} doc{'s' * (len(r.against_docs) != 1)} resolved against the places "
                    f"their front matter names (gage-against): {shown}")
     out += [f"Not resolved against: {e}" for e in r.against_errors]
     return out
@@ -276,10 +276,17 @@ CHECK_WHY = {
 }
 
 
-def _flag_line(fl: Flag) -> str:
+def _flag_why(fl: Flag) -> str:
     f = fl.finding
-    why = CHECK_WHY[fl.reason].format(missing=f.missing, why=_why(f), function=f.function)
-    return f"  {f.mention.doc}:{f.mention.line}  `{f.mention.text}`  {why}"
+    return CHECK_WHY[fl.reason].format(missing=f.missing, why=_why(f), function=f.function)
+
+
+def _flag_line(fl: Flag) -> str:
+    return f"  {fl.finding.mention.doc}:{fl.finding.mention.line}  `{fl.finding.mention.text}`  {_flag_why(fl)}"
+
+
+def _by_place(flags: list[Flag]) -> list[Flag]:
+    return sorted(flags, key=lambda fl: (fl.finding.mention.doc, fl.finding.mention.line))
 
 
 def check_text(r: CheckResult) -> str:
@@ -345,14 +352,20 @@ def _gate_problems(r: CheckResult) -> list[tuple[str, str]]:
 def check_codequality(r: CheckResult) -> str:
     """The flags as a GitLab Code Quality report, which a merge request shows inline: a
     blocking flag is a blocker, a flag to check by hand is minor. The fingerprint leaves the
-    line out, so a flag keeps its identity when lines above it move."""
+    line out, so a flag keeps its identity when lines above it move; a name flagged on several
+    lines of one doc is told apart by its order there."""
     def issue(path: str, line: int, desc: str, check: str, severity: str, key: str) -> dict[str, object]:
         return {"type": "issue", "check_name": f"gage/{check}", "description": desc, "severity": severity,
                 "categories": ["Documentation"], "location": {"path": path, "lines": {"begin": line}},
-                "fingerprint": hashlib.sha1(key.encode("utf-8")).hexdigest()}
-    out = [issue(fl.finding.mention.doc, fl.finding.mention.line, _flag_line(fl).strip().split("  ", 1)[1],
-                 fl.reason, "blocker" if fl.blocking else "minor",
-                 f"{fl.finding.mention.doc}\0{fl.finding.mention.text}\0{fl.reason}") for fl in r.flags]
+                "fingerprint": hashlib.sha1(key.encode("utf-8"), usedforsecurity=False).hexdigest()}
+    seen: dict[str, int] = {}
+    out = []
+    for fl in _by_place(r.flags):
+        m = fl.finding.mention
+        key = f"{m.doc}\0{m.text}\0{fl.reason}"
+        seen[key] = seen.get(key, 0) + 1
+        out.append(issue(m.doc, m.line, f"`{m.text}` {_flag_why(fl)}", fl.reason,
+                         "blocker" if fl.blocking else "minor", f"{key}\0{seen[key]}"))
     out += [issue(path, 1, msg, "gate", "blocker", f"{path}\0{msg}") for path, msg in _gate_problems(r)]
     return json.dumps(out, indent=2)
 
@@ -361,13 +374,14 @@ def check_junit(r: CheckResult) -> str:
     """The check as a JUnit report, which most CI systems read: one test case per doc read,
     failing on a blocking flag, with flags to check by hand in its output."""
     by_doc: dict[str, list[Flag]] = {}
-    for fl in r.flags:
+    for fl in _by_place(r.flags):
         by_doc.setdefault(fl.finding.mention.doc, []).append(fl)
     gate = _gate_problems(r)
     cases = []
     for doc in sorted(set(r.docs) | set(by_doc) | {p for p, _ in gate}):
-        flags = sorted(by_doc.get(doc, []), key=lambda fl: fl.finding.mention.line)
-        block = [_flag_line(fl).strip() for fl in flags if fl.blocking] + [f"{p}: {m}" for p, m in gate if p == doc]
+        flags = by_doc.get(doc, [])
+        block = [_flag_line(fl).strip() for fl in flags if fl.blocking]
+        block += [f"{p}: {m}" for p, m in gate if p == doc]
         warn = [_flag_line(fl).strip() for fl in flags if not fl.blocking]
         body = ""
         if block:

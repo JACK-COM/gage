@@ -808,7 +808,7 @@ class AgainstTest(TempRepo):
         out = io.StringIO()
         with redirect_stdout(out), redirect_stderr(io.StringIO()):
             cli.main(["audit", "notes", "--root", str(self.root)])
-        self.assertIn("1 doc resolved against the repository their front matter names (gage-against)", out.getvalue())
+        self.assertIn("1 doc resolved against the places their front matter names (gage-against)", out.getvalue())
         self.assertIn("Not resolved against: notes/none.md", out.getvalue())
         # Front matter wins over --against: a doc naming its own repository keeps it.
         other = tempfile.TemporaryDirectory()
@@ -1523,6 +1523,19 @@ class CheckTest(TempRepo):
         self.assertIsNone(cases["guide.md"].find("failure"))
         self.assertIn("never_here", cases["guide.md"].find("system-out").text)
         self.assertIsNone(cases["other.md"].find("failure"))
+
+    def test_codequality_fingerprints_are_unique_and_formats_do_not_mix(self) -> None:
+        (self.root / "guide.md").write_text("`nope_x`\n\n`nope_x`\n", encoding="utf-8")
+        git(self.root, "add", "-A")
+        _, out = self.run_check("--format", "codequality")
+        issues = json.loads(out)
+        self.assertEqual(len({i["fingerprint"] for i in issues}), 2)
+        self.assertTrue(all(i["description"].startswith("`nope_x` ") and "  " not in i["description"] for i in issues))
+        self.assertEqual(self.run_check("--json", "--format", "junit")[0], 2)
+
+    def test_an_empty_change_is_not_called_docs_only(self) -> None:
+        _, out = self.run_check("--json")
+        self.assertFalse(json.loads(out)["narrowed"])
 
     def test_staged_removal_blocks(self) -> None:
         (self.root / "a.py").write_text("def keep_name():\n    pass\n", encoding="utf-8")

@@ -66,6 +66,12 @@ def plain_directory(path: Path) -> Path:
     return path
 
 
+def forget_plain(path: Path) -> None:
+    """Read `path` as a repository again: it was registered plain and is audited, or
+    resolved against, as one."""
+    _PLAIN.discard(path.resolve())
+
+
 def is_plain(root: Path) -> bool:
     return root.resolve() in _PLAIN
 
@@ -212,11 +218,10 @@ def links(root: Path, rev: str) -> set[str]:
 def tracked(root: Path, rev: str | None = WORKTREE) -> list[str]:
     """Every tracked path at `rev`, repository-relative with forward slashes. Untracked
     and ignored files are not part of the record, so they are never read. A plain directory
-    lists every file under it outside hidden directories."""
+    lists every file under it, as `git grep --no-index` searches them."""
     if root.resolve() in _PLAIN:
         top = root.resolve()
-        return sorted(p.relative_to(top).as_posix() for p in top.rglob("*")
-                      if p.is_file() and not any(part.startswith(".") for part in p.relative_to(top).parts))
+        return sorted(p.relative_to(top).as_posix() for p in top.rglob("*") if p.is_file())
     if rev is None or rev == INDEX:
         out = _git(root, "ls-files", "-z")
     else:
@@ -399,7 +404,7 @@ def changed(root: Path, base: str, head: str) -> list[tuple[str, str]]:
     (INDEX for what is staged) touches, renames paired."""
     target = ["--cached", base] if head == INDEX else [base, head]
     out = _git(root, "diff", "--name-status", "-M", "-l0", "-z", "--no-color", *target)
-    tokens = [t for t in out.decode("utf-8", "replace").split("\0")]
+    tokens = out.decode("utf-8", "replace").split("\0")
     got: list[tuple[str, str]] = []
     i = 0
     while i < len(tokens) and tokens[i]:
