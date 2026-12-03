@@ -14,7 +14,8 @@ import re
 import subprocess
 import sys
 import threading
-from collections.abc import Generator, Iterable
+from collections.abc import Callable, Generator, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
 from functools import lru_cache
@@ -426,11 +427,19 @@ took 31 KB of names and failed at 41 KB. Bounding by bytes also keeps the patter
 argv element, inside Windows' 32,767-character command line."""
 
 
-def _batches(words: list[str], limit: int = PRESENT_BATCH_BYTES) -> Generator[list[str], None, None]:
+# `git grep -o` tries every pattern of a batch at each match, so a common word in a large
+# batch costs matches times patterns: one `"success"` among 968 literals took Tempo's grep
+# from 7 to 36 seconds, and batches of 64 bring it to 6.
+ONLY_MATCHING_BATCH = 64
+GREP_WORKERS = 8
+
+
+def _batches(words: list[str], limit: int = PRESENT_BATCH_BYTES,
+             most: int | None = None) -> Generator[list[str], None, None]:
     batch: list[str] = []
     size = 0
     for w in words:
-        if batch and size + len(w) + 1 > limit:
+        if batch and (size + len(w) + 1 > limit or len(batch) == most):
             yield batch
             batch, size = [], 0
         batch.append(w)
@@ -502,35 +511,37 @@ def word_files(root: Path, words: Iterable[str], rev: str | None, exclude: Itera
     """For each of `words`, the tracked text files outside `exclude` holding it, as a whole
     word or as plain text. Like `present`, one match per position: a word found only inside
     a longer one at the same place is left out, so a caller reads a missing word as unknown."""
-    out: dict[str, set[str]] = {}
-    for batch in _batches(sorted(set(words))):
+    def query(batch: list[str]) -> tuple[list[str], str | None]:
         if _has_pcre(root):
             body = "|".join(re.escape(w) for w in batch)
             pattern = f"(?<![A-Za-z0-9_])(?:{body})(?![A-Za-z0-9_])" if whole_word else f"(?:{body})"
-            args, stdin = ["-I", "-o", "--null", "-P", "-e", pattern], None
-        else:
-            args = ["-I", "-o", "--null", "-F", "-f", "-"] + (["-w"] if whole_word else [])
-            stdin = "\n".join(batch) + "\n"
-        raw = _git(root, "grep", *args, *_at(rev), *_pathspec(exclude, own=own), ok=(0, 1), stdin=stdin)
-        for line in raw.decode("utf-8", "replace").splitlines():
-            path, _, hit = line.partition("\0")
-            if rev not in (None, INDEX):
-                path = path.split(":", 1)[1] if ":" in path else path
-            out.setdefault(hit, set()).add(path)
-    return out
+            return ["-P", "-e", pattern], None
+        return ["-F", "-f", "-"] + (["-w"] if whole_word else []), "\n".join(batch) + "\n"
+    return _only_matching(root, words, query, rev, _pathspec(exclude, own=own))
 
 
 def literal_files(root: Path, literals: Iterable[str], rev: str | None, exclude: Iterable[str]) -> dict[str, set[str]]:
     """For each of `literals` (plain text), the tracked files outside `exclude` holding it."""
+    return _only_matching(root, literals, lambda batch: (["-F", "-f", "-"], "\n".join(batch) + "\n"),
+                          rev, _pathspec(exclude))
+
+
+def _only_matching(root: Path, words: Iterable[str],
+                   query: Callable[[list[str]], tuple[list[str], str | None]],
+                   rev: str | None, spec: list[str]) -> dict[str, set[str]]:
+    """Each matched text to the files holding it, from `git grep -o` over `words` in batches
+    of ONLY_MATCHING_BATCH run side by side; `query` gives a batch's pattern arguments and stdin."""
+    def run(batch: list[str]) -> bytes:
+        args, stdin = query(batch)
+        return _git(root, "grep", "-I", "-o", "--null", *args, *_at(rev), *spec, ok=(0, 1), stdin=stdin)
     out: dict[str, set[str]] = {}
-    for batch in _batches(sorted(set(literals))):
-        raw = _git(root, "grep", "-I", "-o", "-F", "--null", "-f", "-", *_at(rev), *_pathspec(exclude),
-                   ok=(0, 1), stdin="\n".join(batch) + "\n")
-        for line in raw.decode("utf-8", "replace").splitlines():
-            path, _, hit = line.partition("\0")
-            if rev not in (None, INDEX):
-                path = path.split(":", 1)[1] if ":" in path else path
-            out.setdefault(hit, set()).add(path)
+    with ThreadPoolExecutor(GREP_WORKERS) as pool:
+        for raw in pool.map(run, _batches(sorted(set(words)), most=ONLY_MATCHING_BATCH)):
+            for line in raw.decode("utf-8", "replace").splitlines():
+                path, _, hit = line.partition("\0")
+                if rev not in (None, INDEX):
+                    path = path.split(":", 1)[1] if ":" in path else path
+                out.setdefault(hit, set()).add(path)
     return out
 
 

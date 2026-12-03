@@ -43,6 +43,7 @@ class CheckResult:
     unread_formats: list[str] = field(default_factory=list)
     selection: where.Selection | None = None  # what `--where` chose, on either side of the change
     emptied: bool = False  # `--where` matched docs at the base and none at the head
+    structure: bool = True  # ast-grep read the code's structure: comments were checked, and keep nothing live
 
     @property
     def blocking(self) -> bool:
@@ -156,7 +157,8 @@ def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...
         docs = chosen.docs
         emptied = not docs and not chosen.doubt and bool(at_base.docs)
         if not docs:   # nothing to read: the caller judges the empty selection without the walk
-            return CheckResult(root, base, head, [], [], left_out, scope.unread(tracked, sel), chosen, emptied)
+            return CheckResult(root, base, head, [], [], left_out, scope.unread(tracked, sel), chosen, emptied,
+                               structure.available())
     found: list[mentions_mod.Mention] = []
     for doc in docs:
         if doc in texts:
@@ -204,4 +206,5 @@ def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...
             flags.append(Flag(f, "cites-drift"))
         elif on_added and f.kind in ("unknown-name", "unknown-own", "unknown-in-tree", "unknown-path"):
             flags.append(Flag(f, "added-unknown"))
-    return CheckResult(root, base, head, docs, flags, left_out, scope.unread(tracked, sel), chosen, emptied)
+    return CheckResult(root, base, head, docs, flags, left_out, scope.unread(tracked, sel), chosen, emptied,
+                       structure.available())

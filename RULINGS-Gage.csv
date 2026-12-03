@@ -26,4 +26,4 @@ Drift found in a third-party project while validating Gage is evidence only and 
 "Code comments and docstrings are docs by default when ast-grep is installed, in audit and check alike, because their certain findings measured mostly real on five public repositories; --no-comments turns them off.",product,comments,2026-12-03
 "--suspects is opt-in and never blocks: a signature change after the citing doc line is a lead for a person, and type-hint-only changes make it noisy.",product,suspects,2026-12-03
 "Gage's language knowledge is panoply-lib's languages.py, copied in as _languages.py and never edited in place; a kind ast-grep refuses reads that language by text.",architecture,languages,2026-12-03
-"The Homebrew formula depends on ast-grep, so a brew user configures nothing; a uv user installs it alone, and Gage reads by text without it.",product,install,2026-12-03
+"ast-grep is the user's own system package, never a dependency Gage tracks: without it every run warns that comments went unaudited and that check passes what it would block, and Gage reads by text.",product,install,2026-12-03

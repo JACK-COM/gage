@@ -1617,6 +1617,16 @@ class CommentOnlyTest(TempRepo):
         self.assertFalse(got["structure"])
         self.assertIn("ast-grep is not installed", out.getvalue())
 
+    def test_check_without_ast_grep_says_what_it_lets_through(self) -> None:
+        with mock.patch.object(structure.shutil, "which", return_value=None):
+            text, js = io.StringIO(), io.StringIO()
+            with redirect_stdout(text), redirect_stderr(io.StringIO()):
+                cli.main(["check", "HEAD~1..HEAD", "--root", str(self.root)])
+            with redirect_stdout(js), redirect_stderr(io.StringIO()):
+                cli.main(["check", "HEAD~1..HEAD", "--json", "--root", str(self.root)])
+        self.assertIn("passes here, and blocks where ast-grep is installed", text.getvalue())
+        self.assertFalse(json.loads(js.getvalue())["structure"])
+
     def test_a_name_only_prose_ever_held_is_checked_by_hand(self) -> None:
         # Removing a comment or a string payload takes no code out: no date, no certainty.
         self.commit({"notes.py": "# see the_concept\nX = 'the_payload'\n", "c.md": "`the_concept`, `the_payload`.\n"})
