@@ -280,6 +280,22 @@ def resolve_rev(root: Path, rev: str) -> str:
         raise RepoError(f"no commit named {rev!r} in this repository") from e
 
 
+def history_reach(root: Path, rev: str | None = WORKTREE) -> int | None:
+    """How many commits of a shallow clone, up to `rev`, show what they removed, or None when
+    history is whole. A boundary commit's parent is missing, so its diff reads as all added
+    and dates nothing: a name that left there or earlier reads as never seen."""
+    if _git(root, "rev-parse", "--is-shallow-repository").strip() != b"true":
+        return None
+    start = _history_start(root, rev)
+    if not start:
+        return 0
+    shallow = Path(_git(root, "rev-parse", "--git-path", "shallow").decode().strip())
+    path = shallow if shallow.is_absolute() else root / shallow
+    boundary = set(path.read_text().split()) if path.exists() else set()
+    held = _git(root, "rev-list", *start).decode().split()
+    return sum(1 for c in held if c not in boundary)
+
+
 def merge_base(root: Path, a: str, b: str) -> str:
     try:
         return _git(root, "merge-base", a, b).decode().strip()

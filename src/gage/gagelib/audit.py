@@ -34,6 +34,7 @@ class AuditResult:
     unread_formats: list[str] = field(default_factory=list)  # docs in formats Gage does not read
     selection: where.Selection | None = None  # what `--where` chose, when given
     against: Path | None = None  # another repository the docs also resolve against
+    reach: int | None = None  # commits a shallow clone holds; None when history is whole
 
 
 class Plan(NamedTuple):
@@ -293,7 +294,7 @@ def run(root: Path, sel: scope.Scope, noisy: bool = False,
     if against is not None:
         findings += shadowed(found, tracked, there, against)
     return AuditResult(root, docs, found, findings, unreadable, skipped, left_out, scope.unread(tracked, sel),
-                       chosen, against)
+                       chosen, against, repo.history_reach(root))
 
 
 def cites_its_change(roots: list[Path], findings: list[resolve.Finding]) -> list[resolve.Finding]:

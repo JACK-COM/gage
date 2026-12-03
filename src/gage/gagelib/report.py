@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from .where import Selection
 
 
-def _why(f: Finding) -> str:
+def _why(f: Finding, never: str = "never in this repository") -> str:
     c = f.change
     part = f"{f.missing} " if f.missing != f.mention.text else ""
     if f.kind == "removed-name" and c:
@@ -37,10 +37,12 @@ def _why(f: Finding) -> str:
     if f.kind == "unknown-own":
         return f"this repository's own package `{f.mention.text.split('.', 1)[0]}` never had {f.missing}"
     if f.kind == "unknown-in-tree":
-        return f"never in this repository, though {posixpath.dirname(f.mention.text.rstrip('/'))}/ is"
+        return f"{never}, though {posixpath.dirname(f.mention.text.rstrip('/'))}/ is"
     if f.kind == "unknown-built":
         return f"{part}is never a literal, but the code builds names from its parts"
-    return f"{part}was never in this repository" if part else "never in this repository"
+    if never.startswith("never"):
+        return f"{part}was {never}" if part else never
+    return f"{part}{never}" if part else never
 
 
 def _at(c: Change) -> str:
@@ -53,9 +55,9 @@ def _moved(c: Change) -> str:
     return f"{verb} in {_at(c)} ({c.date})"
 
 
-def _line(f: Finding) -> str:
+def _line(f: Finding, never: str = "never in this repository") -> str:
     m = f.mention
-    return f"  {m.doc}:{m.line}  `{m.text}`  {_why(f)}"
+    return f"  {m.doc}:{m.line}  `{m.text}`  {_why(f, never)}"
 
 
 def _history_note(left_out: list[str]) -> list[str]:
@@ -73,15 +75,32 @@ def _unread_note(unread: list[str]) -> list[str]:
                 "Gage reads Markdown, MDX and reStructuredText, so they went unchecked."]
 
 
-def _section(title: str, rows: list[Finding]) -> list[str]:
+def _section(title: str, rows: list[Finding], never: str = "never in this repository") -> list[str]:
     if not rows:
         return []
     ordered = sorted(rows, key=lambda f: (f.mention.doc, f.mention.line))
-    return ["", f"{title}: {len(rows)}", *(_line(f) for f in ordered)]
+    return ["", f"{title}: {len(rows)}", *(_line(f, never) for f in ordered)]
 
 
 def _here(r: AuditResult) -> str:
     return "this repository or the one it is audited against" if r.against else "this repository"
+
+
+def _never(r: AuditResult) -> str:
+    """How a report says a name was not found: "never" only when the whole history was read."""
+    if r.reach is None:
+        return f"never in {_here(r)}"
+    if r.reach == 0:
+        return f"not in {_here(r)}'s shallow history, which shows no removals"
+    return f"not in the last {r.reach} commit{'s' * (r.reach != 1)} of {_here(r)}"
+
+
+def _reach_note(r: AuditResult) -> list[str]:
+    if r.reach is None:
+        return []
+    shown = f"the last {r.reach} commit{'s' * (r.reach != 1)}" if r.reach else "no commit's"
+    return [f"Shallow clone: history shows removals for {shown}, so a name that left the code before them "
+            "reads as not found rather than drifted; fetch full history to date it."]
 
 
 def text(r: AuditResult, unknown: bool = False) -> str:
@@ -101,7 +120,8 @@ def text(r: AuditResult, unknown: bool = False) -> str:
     noisy = [f for f in r.findings if f.mention.noisy]
     out = [f"gage audit: {len(r.docs)} docs, {len(r.mentions)} mentions in {r.root}"
            + (f", resolved against {r.against} too" if r.against else ""),
-           *selection_lines(r.selection), *_history_note(r.history_left_out)]
+           *selection_lines(r.selection), *_history_note(r.history_left_out), *_reach_note(r)]
+    never_in = _never(r)
     out += _section("Drifted: the code had it, the docs still say it", drift)
     out += _section("Possibly built at runtime: check by hand", generated)
     out += _section("A bare name that matches only a path deleted deep in the tree: check by hand", bare)
@@ -111,13 +131,14 @@ def text(r: AuditResult, unknown: bool = False) -> str:
                     "check which one the doc means", shadowed)
     out += _section("A placeholder name (foo, your_x, app1) the code once held, likely the doc's example: "
                     "check by hand", example)
-    out += _section(f"Never in {_here(r)}, though it names its own package or directory: "
-                    "check by hand", own)
+    out += _section(f"{never_in[0].upper()}{never_in[1:]}, though it names its own package or directory: "
+                    "check by hand", own, never_in)
     if unknown:
-        out += _section(f"Never in {_here(r)}: another system's name, or a typo", never)
+        out += _section(f"{never_in[0].upper()}{never_in[1:]}: another system's name, or a typo", never, never_in)
         out += _section("Never a literal, but the code builds it from parts that remain: probably live", assembled)
     elif never:
-        out += ["", f"Never in {_here(r)}: {len(never)} names, mostly other systems' or typos; --unknown lists them."]
+        out += ["", f"{never_in[0].upper()}{never_in[1:]}: {len(never)} names, mostly other systems' or typos; "
+                    "--unknown lists them."]
     out += _section("Unmarked names in prose, from --noisy (never blocking)", noisy)
     if r.unreadable:
         out += ["", f"Not read (unreadable, or not UTF-8 text): {', '.join(r.unreadable)}"]
@@ -151,6 +172,7 @@ def as_json(r: AuditResult) -> str:
         "unread_formats": r.unread_formats,
         "selection": r.selection.as_dict() if r.selection else None,
         "against": str(r.against) if r.against else None,
+        "history_commits": r.reach,
     }, indent=2)
 
 

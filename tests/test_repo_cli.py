@@ -1452,3 +1452,57 @@ class FirstCommitTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ShallowCloneTest(TempRepo):
+    """A shallow clone holds only its newest commits, so a name absent from them may have
+    left the code before its oldest one: the report says "not in the last N commits", and
+    says "never" only when it read the whole history."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.commit({"a.py": "def old_name():\n    pass\n"})
+        self.commit({"a.py": "def new_name():\n    pass\n"})
+        self.commit({"README.md": "Use `old_name` and `other_name`.\n"})
+
+    def audit(self, root: Path, *args: str) -> str:
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            cli.main(["audit", "--all", "--unknown", *args, "--root", str(root)])
+        return out.getvalue()
+
+    def shallow(self, depth: int) -> Path:
+        clone = Path(self.tmp.name + "-shallow")
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(clone)], check=False))
+        subprocess.run(["git", "clone", "-q", f"--depth={depth}", f"file://{self.root}", str(clone)],
+                       check=True, env=repo.clean_env(self.root))
+        return clone
+
+    def test_full_history_says_never_and_dates_the_drift(self) -> None:
+        self.assertIsNone(repo.history_reach(self.root))
+        out = self.audit(self.root)
+        self.assertIn("Drifted", out)
+        self.assertIn("`other_name`  never in this repository", out)
+        self.assertNotIn("Shallow clone", out)
+        self.assertIsNone(json.loads(self.audit(self.root, "--json"))["history_commits"])
+
+    def test_shallow_clone_says_how_far_it_looked(self) -> None:
+        """Depth 2 holds the removal commit only as its boundary, whose diff shows no removal."""
+        clone = self.shallow(2)
+        self.assertEqual(repo.history_reach(clone), 1)
+        out = self.audit(clone)
+        self.assertIn("Shallow clone: history shows removals for the last 1 commit,", out)
+        self.assertIn("`old_name`  not in the last 1 commit of this repository", out)
+        self.assertNotIn("never in this repository", out)
+        self.assertEqual(json.loads(self.audit(clone, "--json"))["history_commits"], 1)
+
+    def test_depth_one_shows_no_removals(self) -> None:
+        clone = self.shallow(1)
+        self.assertEqual(repo.history_reach(clone), 0)
+        self.assertIn("`old_name`  not in this repository's shallow history, which shows no removals",
+                      self.audit(clone))
+
+    def test_shallow_clone_deep_enough_still_dates_the_drift(self) -> None:
+        clone = self.shallow(3)
+        self.assertEqual(repo.history_reach(clone), 2)
+        self.assertIn("Drifted", self.audit(clone))
