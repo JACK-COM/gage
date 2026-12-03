@@ -55,6 +55,11 @@ class ExtractTest(unittest.TestCase):
         got = {t: noted for _, t, _, noted in read("``old_call`` was removed in favor of ``new_call``.\n")}
         self.assertEqual(got, {"old_call": True, "new_call": False})
 
+    def test_a_present_tense_cue_needs_an_object_across_blanked_literals(self) -> None:
+        # Blanked literals keep a marker, so the object lookahead still sees a literal follow.
+        got = {t: noted for _, t, _, noted in read("``flush_x()`` removes stale entries.\n\nThis removes ``old_y``.\n")}
+        self.assertEqual(got, {"flush_x()": False, "old_y": True})
+
     def test_an_argument_less_directive_body_is_read(self) -> None:
         got = read(".. note::\n\n   uses ``body_x``\n\n.. seealso::\n\n   :func:`acme.helper`\n")
         self.assertEqual([t for _, t, _, _ in got], ["body_x", "acme.helper"])

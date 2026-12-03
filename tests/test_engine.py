@@ -90,6 +90,9 @@ class RemovalNoteTest(unittest.TestCase):
         "This PR removes unused `rm_a`.": {"rm_a"},
         "Removes two helpers: `rm_b`.": {"rm_b"},
         "Drops some `rm_c`.": {"rm_c"},
+        # A present-tense removal word with no object after it describes behaviour, not a removal.
+        "`flush_x()` removes stale entries.": set(),
+        "`sweep_y()` deletes old rows nightly.": set(),
         # Loose on purpose: these mark a live name, which costs nothing, since a live name
         # yields no finding and marked drift is still reported.
         "`X_a` is not removed.": {"X_a"},

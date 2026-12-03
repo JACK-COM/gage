@@ -238,6 +238,9 @@ class CliTest(TempRepo):
         (self.root / "loose.md").write_text("x\n", encoding="utf-8")
         _, out, _ = self.run_cli("scope", "--root", str(self.root), "loose.md")
         self.assertIn("loose.md (untracked", out)
+        self.commit({"memory/archive/old.md": "`old_name`\n"}, "archive")
+        _, out, _ = self.run_cli("scope", "--root", str(self.root), "memory/archive/old.md")
+        self.assertIn("under an archive/ directory", out)
         _, out, _ = self.run_cli("audit", "--all", "--json")
         self.assertEqual(sorted(f["doc"] for f in json.loads(out)["findings"]), ["README.md", "blog/post.md"])
 
@@ -649,6 +652,14 @@ class RuntimeBuiltTest(TempRepo):
         with redirect_stdout(io.StringIO()), redirect_stderr(err):
             cli.main(["audit", "--all", "--root", str(self.root)])
         self.assertIn("leaves out 2 nested repositories (api/, ws/proj/)", err.getvalue())
+        # Dependency trees, checkouts with a `.git` file, and repositories more than two levels
+        # below an ignored directory are not projects of the workspace.
+        (self.root / ".gitignore").write_text("/api/\n/ws/\n/node_modules/\n/wt/\n/deep/\n")
+        subprocess.run(["git", "init", "-q", str(self.root / "node_modules" / "pkg")], check=True)
+        (self.root / "wt").mkdir()
+        (self.root / "wt" / ".git").write_text("gitdir: /elsewhere\n")  # a linked worktree
+        subprocess.run(["git", "init", "-q", str(self.root / "deep" / "a" / "b" / "c")], check=True)
+        self.assertEqual(repo.ignored_repositories(self.root), ["api/", "ws/proj/"])
 
     def test_nested_reads_nested_code_and_docs(self) -> None:
         self.commit({".gitignore": "/api/\n", "app.py": "def held():\n    pass\n", "docs/a.md": "ok\n"}, "one")
@@ -676,6 +687,37 @@ class RuntimeBuiltTest(TempRepo):
         # A root doc naming what the nested repository removed is drift, dated by its history.
         self.commit({"docs/b.md": "See `gone()`.\n"}, "three")
         self.assertIn(("docs/b.md", "gone()"), drifted("--nested"))
+        # --plan counts the nested repository's docs with the root's.
+        def plan(*extra: str) -> str:
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                cli.main(["audit", "--all", "--plan", "--root", str(self.root), *extra])
+            return out.getvalue().split()[4]
+        self.assertEqual((plan(), plan("--nested")), ("2", "3"))
+
+    def test_nested_repositories_read_their_own_sphinx_suffixes(self) -> None:
+        # The nested conf.py makes `.txt` a doc there, so its mention is not code presence,
+        # for the nested audit and for a root doc naming what the nested repository removed.
+        self.commit({".gitignore": "/api/\n", "docs/a.md": "See `gone()`.\n"}, "one")
+        api = self.root / "api"
+        subprocess.run(["git", "init", "-q", str(api)], check=True)
+        git = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+        (api / "svc.py").write_text("def gone():\n    pass\n")
+        (api / "docs").mkdir()
+        (api / "docs" / "conf.py").write_text('source_suffix = {".txt": "restructuredtext"}\n')
+        (api / "docs" / "notes.txt").write_text("Old\n===\n")
+        for args in (["add", "-A"], [*git, "commit", "-qm", "one"]):
+            subprocess.run(["git", "-C", str(api), *args], check=True)
+        (api / "svc.py").write_text("x = 1\n")
+        (api / "docs" / "notes.txt").write_text("Old\n===\n\nCall ``gone()``.\n")
+        (api / "README.md").write_text("Call `gone()`.\n")
+        for args in (["add", "-A"], [*git, "commit", "-qm", "two"]):
+            subprocess.run(["git", "-C", str(api), *args], check=True)
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            cli.main(["audit", "--all", "--json", "--nested", "--root", str(self.root)])
+        got = {(f["doc"], f["text"]) for f in json.loads(out.getvalue())["findings"] if f["certain"]}
+        self.assertEqual(got, {("docs/a.md", "gone()"), ("api/README.md", "gone()"), ("api/docs/notes.txt", "gone()")})
 
     def test_help_review_prints_and_text_output_points_to_it(self) -> None:
         out = io.StringIO()
