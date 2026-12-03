@@ -700,6 +700,37 @@ class AgainstTest(TempRepo):
         self.assertIn("A path this repository holds, but the repository it is audited against deleted", out.getvalue())
         self.assertIn("this repository holds it; in the other it was deleted", out.getvalue())
 
+    def test_front_matter_names_the_repository_a_doc_resolves_against(self) -> None:
+        """`gage-against` in a doc's front matter does for that doc what --against does for
+        a run, and wins over it; every value Gage refuses is named, never skipped."""
+        rel = Path(os.path.relpath(self.app, self.root / "notes"))
+        self.commit({"notes/app.md": f"---\ngage-against: {rel}\n---\nCall `kept()` and `gone()`.\n",
+                     "notes/self.md": f"---\ngage-against: {os.path.relpath(self.root, self.root / 'notes')}\n---\nHi.\n",
+                     "notes/inner.md": f"---\ngage-against: {self.app / 'src'}\n---\nHi.\n",
+                     "notes/none.md": "---\ngage-against: ~/no-such-repo-for-gage\n---\nHi.\n",
+                     "notes/plain.md": "Call `gone()`.\n"})
+        _, got = self.audit()
+        head = git_out(self.app, "rev-parse", "HEAD")
+        drift = {(f["doc"], f["text"]): f["commit"] for f in got["findings"] if f["certain"]}
+        self.assertEqual(drift, {("notes/app.md", "gone()"): head})
+        self.assertEqual(got["against_docs"], {"notes/app.md": str(self.app.resolve())})
+        errors = "\n".join(got["against_errors"])
+        for doc, why in (("self.md", "the repository being audited"), ("inner.md", "name its top directory"),
+                         ("none.md", "not inside a git repository")):
+            self.assertIn(f"notes/{doc}: gage-against", errors)
+            self.assertIn(why, errors)
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            cli.main(["audit", "notes", "--root", str(self.root)])
+        self.assertIn("1 doc resolved against the repository their front matter names (gage-against)", out.getvalue())
+        self.assertIn("Not resolved against: notes/none.md", out.getvalue())
+        # Front matter wins over --against: a doc naming its own repository keeps it.
+        other = tempfile.TemporaryDirectory()
+        self.addCleanup(other.cleanup)
+        git(Path(other.name), "init", "-q", "-b", "main")
+        _, both = self.audit("--against", other.name)
+        self.assertEqual({(f["doc"], f["text"]) for f in both["findings"] if f["certain"]}, {("notes/app.md", "gone()")})
+
     def test_the_repository_itself_and_a_subdirectory_are_refused(self) -> None:
         self.assertEqual(self.audit("--against", str(self.root))[0], 2)
         self.assertEqual(self.audit("--against", str(Path(self.tmp.name) / "nowhere"))[0], 2)

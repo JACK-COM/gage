@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from . import mentions as mentions_mod
-from . import locketroles, repo, resolve, scope, sphinx, where
+from . import frontmatter, locketroles, repo, resolve, scope, sphinx, where
 from .mentions import Mention
 from .model import Change, Facts
 
@@ -35,6 +35,8 @@ class AuditResult:
     selection: where.Selection | None = None  # what `--where` chose, when given
     against: Path | None = None  # another repository the docs also resolve against
     reach: int | None = None  # commits a shallow clone holds; None when history is whole
+    against_docs: dict[str, Path] = field(default_factory=dict)  # docs whose front matter names their own
+    against_errors: list[str] = field(default_factory=list)      # front-matter values that name no repository
 
 
 class Plan(NamedTuple):
@@ -272,14 +274,67 @@ def foreign(root: Path, mentions: list[Mention], removed: dict[str, Change], pac
     return out
 
 
+AGAINST_KEY = "gage-against"
+
+
+def against_of(root: Path, docs: list[str]) -> tuple[dict[str, Path], list[str]]:
+    """(each doc whose front matter names a repository to resolve against, under
+    AGAINST_KEY, with that repository's root; one line per value naming none). A relative
+    path is read from the doc's directory, and `~` is the user's home."""
+    out: dict[str, Path] = {}
+    errors: list[str] = []
+    for doc in docs:
+        text = work_text(root, doc)
+        values = frontmatter.parse(text).fields.get(AGAINST_KEY) if text is not None else None
+        if values is None:
+            continue
+        if len(values) != 1:
+            errors.append(f"{doc}: {AGAINST_KEY} names {len(values)} repositories; give one")
+            continue
+        path = Path(values[0]).expanduser()
+        given = (path if path.is_absolute() else (root / doc).parent / path).resolve()
+        try:
+            top = repo.find_root(given)
+        except repo.RepoError:
+            errors.append(f"{doc}: {AGAINST_KEY} names {values[0]}, which is not inside a git repository")
+            continue
+        # The rules --against keeps: another repository, named by its top directory.
+        if top == root.resolve():
+            errors.append(f"{doc}: {AGAINST_KEY} names {values[0]}, the repository being audited")
+        elif given != top:
+            errors.append(f"{doc}: {AGAINST_KEY} names {values[0]}, inside {top}; name its top directory")
+        else:
+            out[doc] = top
+    return out, errors
+
+
 def run(root: Path, sel: scope.Scope, noisy: bool = False,
         planned: Plan | None = None,
         also: tuple[str, ...] = (), against: Path | None = None) -> AuditResult:
     """The audit of `root`'s docs. Names and paths in the nested repositories `also`
     (directories relative to `root`) count as present, and so do those of the repository
-    `against`, whose history dates what it removed: for docs that describe code kept there."""
+    `against`, whose history dates what it removed: for docs that describe code kept there.
+    A doc whose front matter names its own repository under AGAINST_KEY resolves against
+    that one instead."""
     tracked, docs, left_out, chosen = planned or plan(root, sel)
+    found, unreadable, skipped = read_docs(root, docs, noisy)
+    own, errors = against_of(root, docs)
+    groups: dict[Path | None, list[Mention]] = {}
+    for m in found:
+        groups.setdefault(own.get(m.doc, against), []).append(m)
+    findings: list[resolve.Finding] = []
+    for target, part in groups.items():
+        findings += _resolve(root, tracked, part, also, target)
+    return AuditResult(root, docs, found, findings, unreadable, skipped, left_out, scope.unread(tracked, sel),
+                       chosen, against, repo.history_reach(root), own, errors)
+
+
+def _resolve(root: Path, tracked: list[str], found: list[Mention], also: tuple[str, ...],
+             against: Path | None) -> list[resolve.Finding]:
+    """Findings for `found`, resolved against `root`, the nested repositories `also`, and
+    the repository `against` when given."""
     subs = nested(root, also)
+    there: list[str] = []
     if against is not None:
         there = repo.tracked(against)
         configure(against, there, None, quiet=True)
@@ -287,14 +342,12 @@ def run(root: Path, sel: scope.Scope, noisy: bool = False,
     if subs or _CONFIGURED[0] != root:
         # The scope's Sphinx and Locket rules are global: another repository's plan may have set them.
         configure(root, tracked, None, quiet=True)
-    found, unreadable, skipped = read_docs(root, docs, noisy)
     # A doc path into a nested repository (`api/app/main.py`) resolves against its files.
-    reach = tracked + [d + t for d in also for t in repo.tracked(root / d)] + (there if against else [])
+    reach = tracked + [d + t for d in also for t in repo.tracked(root / d)] + there
     findings = cites_its_change([root, *(n.root for n in subs)], resolve.resolve(found, gather(root, reach, found, also=subs)))
     if against is not None:
         findings += shadowed(found, tracked, there, against)
-    return AuditResult(root, docs, found, findings, unreadable, skipped, left_out, scope.unread(tracked, sel),
-                       chosen, against, repo.history_reach(root))
+    return findings
 
 
 def cites_its_change(roots: list[Path], findings: list[resolve.Finding]) -> list[resolve.Finding]:
@@ -359,4 +412,6 @@ def nest(outer: AuditResult, inner: AuditResult, prefix: str) -> AuditResult:
         skipped=outer.skipped + [prefix + d for d in inner.skipped],
         history_left_out=outer.history_left_out + [prefix + d for d in inner.history_left_out],
         unread_formats=outer.unread_formats + [prefix + d for d in inner.unread_formats],
+        against_docs=outer.against_docs | {prefix + d: p for d, p in inner.against_docs.items()},
+        against_errors=outer.against_errors + [prefix + e for e in inner.against_errors],
     )

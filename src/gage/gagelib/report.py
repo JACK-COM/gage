@@ -98,6 +98,17 @@ def _never(r: AuditResult) -> str:
     return f"not in the last {r.reach} commit{'s' * (r.reach != 1)} of {_here(r)}"
 
 
+def _against_note(r: AuditResult) -> list[str]:
+    out = []
+    if r.against_docs:
+        repos = sorted({str(p) for p in r.against_docs.values()})
+        shown = ", ".join(repos[:3]) + (", …" if len(repos) > 3 else "")
+        out.append(f"{len(r.against_docs)} doc{'s' * (len(r.against_docs) != 1)} resolved against the repository "
+                   f"their front matter names (gage-against): {shown}")
+    out += [f"Not resolved against: {e}" for e in r.against_errors]
+    return out
+
+
 def _reach_note(r: AuditResult) -> list[str]:
     if r.reach is None:
         return []
@@ -124,7 +135,7 @@ def text(r: AuditResult, unknown: bool = False) -> str:
     noisy = [f for f in r.findings if f.mention.noisy]
     out = [f"gage audit: {len(r.docs)} docs, {len(r.mentions)} mentions in {r.root}"
            + (f", resolved against {r.against} too" if r.against else ""),
-           *selection_lines(r.selection), *_history_note(r.history_left_out), *_reach_note(r)]
+           *selection_lines(r.selection), *_history_note(r.history_left_out), *_reach_note(r), *_against_note(r)]
     never_in = _never(r)
     out += _section("Drifted: the code had it, the docs still say it", drift)
     out += _section("Possibly built at runtime: check by hand", generated)
@@ -178,6 +189,8 @@ def as_json(r: AuditResult) -> str:
         "selection": r.selection.as_dict() if r.selection else None,
         "against": str(r.against) if r.against else None,
         "history_commits": r.reach,
+        "against_docs": {d: str(p) for d, p in sorted(r.against_docs.items())},
+        "against_errors": r.against_errors,
     }, indent=2)
 
 
