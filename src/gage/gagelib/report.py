@@ -120,6 +120,13 @@ def _reach_note(r: AuditResult) -> list[str]:
             "reads as not found rather than drifted; fetch full history to date it."]
 
 
+# What a run without ast-grep cannot see, printed by audit and check alike. Gage leaves
+# installing it to the user, so the warning names what it costs.
+NO_AST_GREP = ("ast-grep is not installed, so Gage read the code as text: code comments went unaudited, "
+               "and a name only a comment still holds counted as live. Install ast-grep "
+               "(https://ast-grep.github.io) to read them.")
+
+
 def text(r: AuditResult, unknown: bool = False) -> str:
     """The audit for a person. Names never in this repository are mostly other systems'
     (a sibling repository, a library, a service), so they are counted, and listed only
@@ -140,7 +147,7 @@ def text(r: AuditResult, unknown: bool = False) -> str:
     out = [f"gage audit: {len(r.docs)} docs, {len(r.mentions)} mentions in {r.root}"
            + (f", resolved against {r.against} too" if r.against else ""),
            *selection_lines(r.selection), *_history_note(r.history_left_out), *_reach_note(r), *_against_note(r),
-           *([] if r.structure else NO_AST_GREP)]
+           *([] if r.structure else [NO_AST_GREP])]
     never_in = _never(r)
     out += _section("Drifted: the code had it, the docs still say it", drift)
     out += _section("Possibly built at runtime: check by hand", generated)
@@ -266,20 +273,13 @@ def _flag_line(fl: Flag) -> str:
     return f"  {f.mention.doc}:{f.mention.line}  `{f.mention.text}`  {why}"
 
 
-# What a run without ast-grep cannot see, printed by audit and check alike. Gage leaves
-# installing it to the user, so the warning names what it costs.
-NO_AST_GREP = ["ast-grep is not installed, so Gage read the code as text: code comments went unaudited, "
-               "and a name only a comment still holds counted as live. Install ast-grep "
-               "(https://ast-grep.github.io) to read them."]
-
-
 def check_text(r: CheckResult) -> str:
     block = sorted((fl for fl in r.flags if fl.blocking), key=lambda fl: (fl.finding.mention.doc, fl.finding.mention.line))
     warn = sorted((fl for fl in r.flags if not fl.blocking), key=lambda fl: (fl.finding.mention.doc, fl.finding.mention.line))
     head = "staged changes" if r.head == ":" else r.head[:9]
     out = [f"gage check: {head} against {r.base[:9]}, {len(r.docs)} docs",
            *selection_lines(r.selection), *_history_note(r.history_left_out),
-           *([] if r.structure else [*NO_AST_GREP[:1], "A change that leaves a removed name only in a comment "
+           *([] if r.structure else [NO_AST_GREP, "A change that leaves a removed name only in a comment "
                                      "passes here, and blocks where ast-grep is installed."])]
     if r.selection and r.selection.doubt:
         out += ["These block: a gate never passes a doc it could not judge. Fix the front matter, "

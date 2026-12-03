@@ -174,6 +174,32 @@ class RepoTest(TempRepo):
             self.assertEqual(pcre, want)
 
 
+class BatchedGrepTest(TempRepo):
+    def test_many_batches_find_what_one_batch_does(self) -> None:
+        words = [f"name_{i:03d}" for i in range(130)]
+        self.commit({"a.py": "\n".join(f'{w} = "{w}"' for w in words[::2]) + "\n", "b.txt": words[3] + "\n"})
+        one = repo.word_files(self.root, words, None, [])
+        lit = repo.literal_files(self.root, [f'"{w}"' for w in words], None, [])
+        with mock.patch.object(repo, "ONLY_MATCHING_BATCH", 7):
+            self.assertEqual(repo.word_files(self.root, words, None, []), one)
+            self.assertEqual(repo.literal_files(self.root, [f'"{w}"' for w in words], None, []), lit)
+        self.assertEqual(len(one), 66)
+        self.assertEqual(one[words[3]], {"b.txt"})
+
+    def test_a_failed_batch_reaches_the_caller(self) -> None:
+        real = repo._git
+
+        def fail_one(root: Path, *args: str, **kw: object) -> bytes:
+            if "name_050" in str(kw.get("stdin")):
+                raise repo.RepoError("planted")
+            return real(root, *args, **kw)
+        self.commit({"a.py": "x = 1\n"})
+        with mock.patch.object(repo, "ONLY_MATCHING_BATCH", 5), mock.patch.object(repo, "_git", fail_one), \
+                mock.patch.object(repo, "_has_pcre", return_value=False):
+            with self.assertRaisesRegex(repo.RepoError, "planted"):
+                repo.word_files(self.root, [f"name_{i:03d}" for i in range(100)], None, [])
+
+
 class HookEnvTest(unittest.TestCase):
     def test_outer_index_survives_a_selftest_inside_a_hook(self) -> None:
         """git exports GIT_INDEX_FILE to hooks; the selftest must not write to it."""
@@ -1624,8 +1650,19 @@ class CommentOnlyTest(TempRepo):
                 cli.main(["check", "HEAD~1..HEAD", "--root", str(self.root)])
             with redirect_stdout(js), redirect_stderr(io.StringIO()):
                 cli.main(["check", "HEAD~1..HEAD", "--json", "--root", str(self.root)])
+        self.assertIn("ast-grep is not installed", text.getvalue())
         self.assertIn("passes here, and blocks where ast-grep is installed", text.getvalue())
         self.assertFalse(json.loads(js.getvalue())["structure"])
+
+    def test_check_with_ast_grep_says_nothing_about_it(self) -> None:
+        with mock.patch.object(structure, "available", return_value=True):
+            text, js = io.StringIO(), io.StringIO()
+            with redirect_stdout(text), redirect_stderr(io.StringIO()):
+                cli.main(["check", "HEAD~1..HEAD", "--root", str(self.root)])
+            with redirect_stdout(js), redirect_stderr(io.StringIO()):
+                cli.main(["check", "HEAD~1..HEAD", "--json", "--root", str(self.root)])
+        self.assertNotIn("ast-grep", text.getvalue())
+        self.assertTrue(json.loads(js.getvalue())["structure"])
 
     def test_a_name_only_prose_ever_held_is_checked_by_hand(self) -> None:
         # Removing a comment or a string payload takes no code out: no date, no certainty.

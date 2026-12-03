@@ -509,21 +509,29 @@ def matches(root: Path, prefixes: Iterable[str], rev: str | None, exclude: Itera
 def word_files(root: Path, words: Iterable[str], rev: str | None, exclude: Iterable[str],
                whole_word: bool = True, *, own: bool = False) -> dict[str, set[str]]:
     """For each of `words`, the tracked text files outside `exclude` holding it, as a whole
-    word or as plain text. Like `present`, one match per position: a word found only inside
-    a longer one at the same place is left out, so a caller reads a missing word as unknown."""
+    word or as plain text. Like `present`, one match per position within a batch: a word
+    found only inside a longer one of the same batch at the same place is left out, so a
+    caller reads a missing word as unknown. Words in different batches each match."""
+    pcre = _has_pcre(root)  # probed once here: the pool's workers would each probe a cold cache
+
     def query(batch: list[str]) -> tuple[list[str], str | None]:
-        if _has_pcre(root):
+        if pcre:
             body = "|".join(re.escape(w) for w in batch)
             pattern = f"(?<![A-Za-z0-9_])(?:{body})(?![A-Za-z0-9_])" if whole_word else f"(?:{body})"
             return ["-P", "-e", pattern], None
-        return ["-F", "-f", "-"] + (["-w"] if whole_word else []), "\n".join(batch) + "\n"
+        args, stdin = _fixed(batch)
+        return args + (["-w"] if whole_word else []), stdin
     return _only_matching(root, words, query, rev, _pathspec(exclude, own=own))
 
 
 def literal_files(root: Path, literals: Iterable[str], rev: str | None, exclude: Iterable[str]) -> dict[str, set[str]]:
     """For each of `literals` (plain text), the tracked files outside `exclude` holding it."""
-    return _only_matching(root, literals, lambda batch: (["-F", "-f", "-"], "\n".join(batch) + "\n"),
-                          rev, _pathspec(exclude))
+    return _only_matching(root, literals, _fixed, rev, _pathspec(exclude))
+
+
+def _fixed(batch: list[str]) -> tuple[list[str], str]:
+    """A batch as fixed strings on stdin."""
+    return ["-F", "-f", "-"], "\n".join(batch) + "\n"
 
 
 def _only_matching(root: Path, words: Iterable[str],
@@ -536,12 +544,18 @@ def _only_matching(root: Path, words: Iterable[str],
         return _git(root, "grep", "-I", "-o", "--null", *args, *_at(rev), *spec, ok=(0, 1), stdin=stdin)
     out: dict[str, set[str]] = {}
     with ThreadPoolExecutor(GREP_WORKERS) as pool:
-        for raw in pool.map(run, _batches(sorted(set(words)), most=ONLY_MATCHING_BATCH)):
-            for line in raw.decode("utf-8", "replace").splitlines():
-                path, _, hit = line.partition("\0")
-                if rev not in (None, INDEX):
-                    path = path.split(":", 1)[1] if ":" in path else path
-                out.setdefault(hit, set()).add(path)
+        try:
+            for raw in pool.map(run, _batches(sorted(set(words)), most=ONLY_MATCHING_BATCH)):
+                for line in raw.decode("utf-8", "replace").splitlines():
+                    path, _, hit = line.partition("\0")
+                    if rev not in (None, INDEX):
+                        path = path.split(":", 1)[1] if ":" in path else path
+                    out.setdefault(hit, set()).add(path)
+        except BaseException:
+            # A failed batch or an interrupt: drop the batches still queued, rather than wait
+            # on each grep before the error reaches the caller.
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
     return out
 
 
