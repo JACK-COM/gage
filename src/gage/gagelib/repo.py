@@ -282,6 +282,15 @@ def empty_tree(root: Path) -> str:
     return _git(root, "hash-object", "-t", "tree", "--stdin", stdin="").decode().strip()
 
 
+def renamed(root: Path, base: str, head: str) -> dict[str, str]:
+    """Each path `base` holds that `head` (INDEX for what is staged) holds under another
+    name, by git's rename detection: what lets a check follow a doc that moved."""
+    target = ["--cached", base] if head == INDEX else [base, head]
+    out = _git(root, "diff", "--name-status", "-M", "-z", "--diff-filter=R", "--no-color", *target)
+    tokens = out.decode("utf-8", "replace").split("\0")
+    return {tokens[i + 1]: tokens[i + 2] for i in range(0, len(tokens) - 2, 3) if tokens[i].startswith("R")}
+
+
 def added_lines(root: Path, base: str, head: str | None, globs: Iterable[str]) -> dict[str, set[int]]:
     """Lines each matching file gains between `base` and `head` (INDEX for what is staged),
     by their numbers at `head`. File names come from `--name-only -z`, matched to patches by

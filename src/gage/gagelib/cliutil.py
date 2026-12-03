@@ -6,7 +6,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import audit, scope, where
+from . import audit, repo, scope, where
 
 
 class UsageError(RuntimeError):
@@ -43,14 +43,17 @@ def where_terms(a: argparse.Namespace) -> where.Terms:
         raise UsageError(str(e)) from e
 
 
-def judge_selection(root: Path, sel: scope.Scope, planned: audit.Plan, chosen: where.Selection,
-                    allow_empty: bool) -> None:
+def judge_selection(root: Path, sel: scope.Scope, tracked: list[str], chosen: where.Selection,
+                    allow_empty: bool, rev: str | None = repo.WORKTREE) -> None:
     """Refuse a `--where` that selects nothing and leaves nothing in doubt, saying why;
-    `--allow-empty` turns the refusal into a notice."""
+    `--allow-empty` turns the refusal into a notice. `tracked` and the text read are `rev`'s."""
     if chosen.docs or chosen.doubt:
         return
-    hits = audit.left_out_matches(root, planned.tracked, sel, planned.docs + chosen.no_format,
-                                  lambda d: audit.work_text(root, d))
+    texts = None if rev is None else repo.read_many(root, [t for t in tracked if scope.is_doc(t)], rev)
+
+    def read(d: str) -> str | None:
+        return audit.work_text(root, d) if texts is None else texts.get(d)
+    hits = audit.left_out_matches(root, tracked, sel, chosen.docs + chosen.no_format, read, rev=rev)
     why = where.why_empty(chosen, hits)
     if not allow_empty:
         raise UsageError(f"{why}; --allow-empty passes an empty selection")

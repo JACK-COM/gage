@@ -11,6 +11,7 @@ import argparse
 import os
 import sys
 import tempfile
+from dataclasses import replace
 from collections.abc import Callable, Iterable
 from collections.abc import Set as AbstractSet
 from pathlib import Path
@@ -56,7 +57,7 @@ def cmd_audit(a: argparse.Namespace) -> int:
         if chosen and p.selection:
             chosen = where.merge(chosen, p.selection, d)
     if chosen:
-        judge_selection(root, sel, planned, chosen, a.allow_empty)
+        judge_selection(root, sel, planned.tracked, chosen, a.allow_empty)
     if a.plan:
         print(f"gage audit would read {len(docs)} docs under {root}")
         if chosen:
@@ -114,11 +115,18 @@ def cmd_check(a: argparse.Namespace) -> int:
         base, head = _ends(root, a.range, a.staged)
     except RepoError as e:
         raise UsageError(f"cannot check {a.range!r}: {e}") from e
-    result = check.run(root, base, head, _selector(a, root))
+    sel = _selector(a, root)
+    result = check.run(root, base, head, sel)
+    if result.selection and not result.emptied:
+        judge_selection(root, sel, repo.tracked(root, head), result.selection, a.allow_empty, rev=head)
+    if result.emptied and a.allow_empty:
+        print(f"gage: this change removes the last doc where {where.describe(sel.where)}, "
+              "and --allow-empty passes it", file=sys.stderr)
+        result = replace(result, emptied=False)
     print(report.check_json(result) if a.json else report.check_text(result))
     if result.flags and not a.json:
         print(f"\n{review.FOOTER}")
-    return 1 if any(fl.blocking for fl in result.flags) else 0
+    return 1 if result.blocking else 0
 
 
 def cmd_help(a: argparse.Namespace) -> int:
@@ -350,6 +358,7 @@ def parser() -> argparse.ArgumentParser:
         "--root",
         help="start the repository search here (default: the current directory)",
     )
+    _where_flags(c)
     c.set_defaults(fn=cmd_check, paths=[])
     sc = sub.add_parser(
         "scope",

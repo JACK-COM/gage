@@ -13,6 +13,8 @@ if TYPE_CHECKING:
     from .resolve import Finding
     from .where import Selection
 
+from .where import describe
+
 
 def _why(f: Finding) -> str:
     c = f.change
@@ -167,7 +169,14 @@ def check_text(r: CheckResult) -> str:
     block = sorted((fl for fl in r.flags if fl.blocking), key=lambda fl: (fl.finding.mention.doc, fl.finding.mention.line))
     warn = sorted((fl for fl in r.flags if not fl.blocking), key=lambda fl: (fl.finding.mention.doc, fl.finding.mention.line))
     head = "staged changes" if r.head == ":" else r.head[:9]
-    out = [f"gage check: {head} against {r.base[:9]}, {len(r.docs)} docs", *_history_note(r.history_left_out)]
+    out = [f"gage check: {head} against {r.base[:9]}, {len(r.docs)} docs",
+           *selection_lines(r.selection), *_history_note(r.history_left_out)]
+    if r.selection and r.selection.doubt:
+        out += ["These block: a gate never passes a doc it could not judge. Fix the front matter, "
+                "or narrow the gate so it leaves the doc out."]
+    if r.emptied and r.selection:
+        out += ["", f"Blocking: this change removes the last doc where {describe(r.selection.terms)}. "
+                    "Remove or update the gate in this change, or pass --allow-empty."]
     if block:
         out += ["", f"Blocking: {len(block)}", *(_flag_line(fl) for fl in block)]
     if warn:
@@ -175,7 +184,7 @@ def check_text(r: CheckResult) -> str:
     out += _unread_note(r.unread_formats)
     if not r.docs:
         out += ["", "No docs read, so nothing was checked."]
-    elif not block:
+    elif not r.blocking:
         out += ["", "This change adds no drift" + (" to the docs read." if r.unread_formats else ".")]
     return "\n".join(out)
 
@@ -184,6 +193,9 @@ def check_json(r: CheckResult) -> str:
     return json.dumps({
         "base": r.base, "head": r.head, "docs": len(r.docs), "history_left_out": r.history_left_out,
         "unread_formats": r.unread_formats,
+        "selection": r.selection.as_dict() if r.selection else None,
+        "emptied": r.emptied,
+        "blocking": r.blocking,
         "flags": [{
             "doc": fl.finding.mention.doc, "line": fl.finding.mention.line, "text": fl.finding.mention.text,
             "reason": fl.reason, "blocking": fl.blocking, "kind": fl.finding.kind, "missing": fl.finding.missing,

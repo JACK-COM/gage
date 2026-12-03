@@ -436,6 +436,74 @@ class WhereTest(TempRepo):
             self.assertEqual(self.gage("audit", "--all", "--where", spec)[0], 2, spec)
 
 
+class WhereCheckTest(TempRepo):
+    """`check --where` reads the selection on both sides of the change and checks their
+    union, blocks on a doc it could not judge and on a change that empties the selection,
+    and refuses a selection that matched on neither side."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.commit({"a.py": "def old_name():\n    pass\n",
+                     "docs/help.md": "---\ncategory: helpers\n---\nUse `old_name`.\n",
+                     "docs/guide.md": "---\ncategory: guides\n---\nHello.\n"})
+
+    def check(self, *args: str) -> tuple[int, dict, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = cli.main(["check", *args, "--json", "--root", str(self.root)])
+        return code, json.loads(out.getvalue() or "{}"), err.getvalue()
+
+    def flagged(self, *args: str) -> tuple[int, set[str]]:
+        code, got, _ = self.check(*args)
+        return code, {f["doc"] for f in got["flags"] if f["blocking"]}
+
+    def test_recategorising_a_doc_in_the_breaking_change_keeps_it_checked(self) -> None:
+        self.commit({"a.py": "x = 1\n", "docs/help.md": "---\ncategory: guides\n---\nUse `old_name`.\n"})
+        self.assertEqual(self.flagged("HEAD~1..HEAD", "--where", "category=helpers"), (1, {"docs/help.md"}))
+
+    def test_a_doc_renamed_and_recategorised_is_followed(self) -> None:
+        git(self.root, "mv", "docs/help.md", "docs/moved.md")
+        self.commit({"a.py": "x = 1\n", "docs/moved.md": "---\ncategory: guides\n---\nUse `old_name`.\n"})
+        self.assertEqual(self.flagged("HEAD~1..HEAD", "--where", "category=helpers"), (1, {"docs/moved.md"}))
+
+    def test_the_selection_line_and_a_clean_pass(self) -> None:
+        self.commit({"docs/guide.md": "---\ncategory: guides\n---\nHello again.\n"})
+        code, got, _ = self.check("HEAD~1..HEAD", "--where", "category=guides")
+        self.assertEqual((code, got["selection"]["selected"], got["docs"], got["blocking"]), (0, 1, 1, False))
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            cli.main(["check", "HEAD~1..HEAD", "--where", "category=guides", "--root", str(self.root)])
+        self.assertIn("Selected 1 doc where category=guides (of 2 in scope)", out.getvalue())
+
+    def test_a_change_that_removes_the_last_selected_doc_blocks(self) -> None:
+        self.commit({"docs/help.md": None})
+        code, got, _ = self.check("HEAD~1..HEAD", "--where", "category=helpers")
+        self.assertEqual((code, got["emptied"], got["blocking"]), (1, True, True))
+        code, got, err = self.check("HEAD~1..HEAD", "--where", "category=helpers", "--allow-empty")
+        self.assertEqual((code, got["emptied"]), (0, False))
+        self.assertIn("removes the last doc where category=helpers, and --allow-empty passes it", err)
+
+    def test_a_selection_neither_side_matches_is_refused(self) -> None:
+        self.commit({"docs/guide.md": "---\ncategory: guides\n---\nHi.\n"})
+        code, _, err = self.check("HEAD~1..HEAD", "--where", "category=nope")
+        self.assertEqual(code, 2)
+        self.assertIn("category has: guides, helpers", err)
+
+    def test_a_doc_in_doubt_on_either_side_blocks(self) -> None:
+        self.commit({"docs/guide.md": "---\ncategory:\n  name: guides\n---\nHello.\n"})
+        code, got, _ = self.check("HEAD~1..HEAD", "--where", "category=helpers")
+        self.assertEqual((code, [d["doc"] for d in got["selection"]["doubt"]]), (1, ["docs/guide.md"]))
+        self.commit({"docs/guide.md": "---\ncategory: guides\n---\nHello.\n"})
+        code, got, _ = self.check("HEAD~1..HEAD", "--where", "category=helpers")
+        self.assertEqual((code, got["selection"]["doubt"][0]["why"][:12]), (1, "at the base:"))
+
+    def test_staged_work_reads_the_index(self) -> None:
+        (self.root / "a.py").write_text("x = 1\n", encoding="utf-8")
+        (self.root / "docs/help.md").write_text("---\ncategory: guides\n---\nUse `old_name`.\n", encoding="utf-8")
+        git(self.root, "add", "-A")
+        self.assertEqual(self.flagged("--where", "category=helpers"), (1, {"docs/help.md"}))
+
+
 class ScopeWriteTest(TempRepo):
     def setUp(self) -> None:
         super().setUp()

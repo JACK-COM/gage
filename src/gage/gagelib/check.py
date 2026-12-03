@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import audit, repo, resolve, scope
+from . import audit, repo, resolve, scope, where
 from . import mentions as mentions_mod
 
 
@@ -40,6 +40,15 @@ class CheckResult:
     history_left_out: list[str]
     # Docs in formats Gage does not read: a code change can drift any of them.
     unread_formats: list[str] = field(default_factory=list)
+    selection: where.Selection | None = None  # what `--where` chose, on either side of the change
+    emptied: bool = False  # `--where` matched docs at the base and none at the head
+
+    @property
+    def blocking(self) -> bool:
+        """A drift flag that blocks, a doc `--where` could not judge, or a change that empties
+        the selection: a gate never passes on what it could not see."""
+        return (any(fl.blocking for fl in self.flags) or self.emptied
+                or bool(self.selection and self.selection.doubt))
 
 
 def _introduced(findings: list[resolve.Finding], present_head: set[str], root: Path,
@@ -106,11 +115,35 @@ def _kept_on_rewrite(root: Path, base: str, base_files: set[str], candidates: li
     return kept
 
 
+def select_both(root: Path, base: str, head: str, sel: scope.Scope, docs: list[str],
+                texts: dict[str, str]) -> tuple[where.Selection, where.Selection]:
+    """(the selection to check, the base's own). `--where` reads the front matter on both sides
+    of the change and checks their union, followed through renames, so editing a doc's front
+    matter in the change that breaks it cannot take it past the gate. A doc in doubt on
+    either side stays in doubt. The base's scope uses the head's Sphinx setup."""
+    at_head = where.narrow(docs, texts.get, sel.where)
+    base_tracked = repo.tracked(root, base)
+    base_docs, _ = audit.select(root, base_tracked, sel, rev=base)
+    at_base = where.narrow(base_docs, repo.read_many(root, base_docs, base).get, sel.where)
+    moved = repo.renamed(root, base, head)
+    here = set(docs)
+    chosen = set(at_head.docs) | {d for b in at_base.docs if (d := moved.get(b, b)) in here}
+    judged = {d for d, _ in at_head.doubt}
+    doubt = at_head.doubt + [(d, f"at the base: {w}") for b, w in at_base.doubt
+                             if (d := moved.get(b, b)) in here and d not in judged and d not in chosen]
+    return replace(at_head, docs=sorted(chosen), doubt=doubt), at_base
+
+
 def run(root: Path, base: str, head: str, sel: scope.Scope) -> CheckResult:
     tracked = repo.tracked(root, head)
     audit.configure(root, tracked, head)
     docs, left_out = audit.select(root, tracked, sel, rev=head)
     texts = repo.read_many(root, docs, head)
+    chosen, emptied = None, False
+    if sel.where:
+        chosen, at_base = select_both(root, base, head, sel, docs, texts)
+        docs = chosen.docs
+        emptied = not docs and not chosen.doubt and bool(at_base.docs)
     found: list[mentions_mod.Mention] = []
     for doc in docs:
         if doc in texts:
@@ -149,4 +182,4 @@ def run(root: Path, base: str, head: str, sel: scope.Scope) -> CheckResult:
             flags.append(Flag(f, "cites-drift"))
         elif on_added and f.kind in ("unknown-name", "unknown-own", "unknown-in-tree", "unknown-path"):
             flags.append(Flag(f, "added-unknown"))
-    return CheckResult(root, base, head, docs, flags, left_out, scope.unread(tracked, sel))
+    return CheckResult(root, base, head, docs, flags, left_out, scope.unread(tracked, sel), chosen, emptied)

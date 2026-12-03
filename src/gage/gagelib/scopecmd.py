@@ -283,7 +283,7 @@ def _where(a: argparse.Namespace, root: Path) -> int:
     sel = scope.Scope(tuple(repo_paths(a, root)), history=a.history, where=where_terms(a))
     planned = audit.plan(root, sel)
     assert planned.selection is not None
-    judge_selection(root, sel, planned, planned.selection, a.allow_empty)
+    judge_selection(root, sel, planned.tracked, planned.selection, a.allow_empty)
     print("\n".join(report.selection_lines(planned.selection)))
     for d in planned.docs:
         print(f"{'selected':<12} {d}")
