@@ -1309,6 +1309,15 @@ class ForeignQualifierTest(TempRepo):
         self.assertIn("`client.send_request()`", block)  # a variable, never imported: the repository's own
         self.assertIn("Drift under another project's module name: check by hand: 1", self.audit("--all"))
 
+    def test_dropping_the_import_that_named_the_qualifier_warns(self) -> None:
+        # The code's own alias for another project's module left; the doc means that module.
+        self.commit({"acme/compat.py": "import http.client as httplib\n", "docs/c.md": "Catch `httplib.BadStatusLine`.\n"},
+                    "alias")
+        self.commit({"acme/compat.py": "import http.client\n", "vendored/http.py": "\n"}, "drop alias")
+        code, out = self.check()
+        self.assertIn("`httplib.BadStatusLine`", out.split("Check by hand")[-1])
+        self.assertNotIn("`httplib.BadStatusLine`", out.split("Check by hand")[0])
+
     def test_check_names_unread_formats_and_qualifies_its_all_clear(self) -> None:
         self.commit({"docs/b.adoc": "x\n", "acme/other.py": "\n"}, "two")
         _, out = self.check()

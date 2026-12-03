@@ -22,3 +22,8 @@ Gage parses each Sphinx conf.py with `ast` and never runs it.,design,scope,2026-
 "A release is done only once tested from Homebrew: `brew upgrade`, `gage -v`, `gage selftest`, `brew test` and the rst and Django controls.",process,release,2026-12-01
 "A positive control for `check` is a code-only rebuild of a real removal commit, because a well-kept repository edits its docs in the same commit and always passes.",process,testing,2026-12-02
 Drift found in a third-party project while validating Gage is evidence only and is never filed upstream.,process,testing,2026-12-02
+"A name only code comments hold is not live, because the comment is the stale doc; it dates as drift only when the commit before its removal held it as a code name, and otherwise reads as held only in comments, to check by hand.",product,liveness,2026-12-03
+"Code comments and docstrings are docs by default when ast-grep is installed, in audit and check alike, because their certain findings measured mostly real on five public repositories; --no-comments turns them off.",product,comments,2026-12-03
+"--suspects is opt-in and never blocks: a signature change after the citing doc line is a lead for a person, and type-hint-only changes make it noisy.",product,suspects,2026-12-03
+"Gage's language knowledge is panoply-lib's languages.py, copied in as _languages.py and never edited in place; a kind ast-grep refuses reads that language by text.",architecture,languages,2026-12-03
+"The Homebrew formula depends on ast-grep, so a brew user configures nothing; a uv user installs it alone, and Gage reads by text without it.",product,install,2026-12-03

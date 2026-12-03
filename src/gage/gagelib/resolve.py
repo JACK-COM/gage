@@ -55,10 +55,12 @@ class Finding:
 def module_qualifier(m: Mention, segment: str, packages: set[str]) -> str | None:
     """The qualifier of a dotted name whose `segment` left the code, when the qualifier could
     be another project's module: all lowercase and not this repository's own package
-    (`httplib` in `httplib.IncompleteRead`). None for an unqualified name, a class or
-    object qualifier (`RetryPolicy.max_retries`) or the repository's own package."""
+    (`httplib` in `httplib.IncompleteRead`). The qualifier itself may be what left: code
+    that dropped its `import http.client as httplib` took another project's module name,
+    never the doc's. None for an unqualified name, a class or object qualifier
+    (`RetryPolicy.max_retries`) or the repository's own package."""
     segs = m.segments
-    if segment not in segs[1:] or segs[0] in packages or not segs[0].islower():
+    if len(segs) < 2 or segment not in segs or segs[0] in packages or not segs[0].islower():
         return None
     return segs[0]
 
