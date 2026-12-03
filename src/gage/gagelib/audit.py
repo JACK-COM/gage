@@ -145,12 +145,14 @@ def gather(root: Path, tracked: list[str], found: list[mentions_mod.Mention],
     removed = dict(own)
     theirs: list[tuple[Nested, dict[str, Change]]] = []
     for n in also:  # the commit is the other repository's own, so only its history may read it
-        got = repo.removals(n.root, resolve.words(subject) - present - set(removed), exclude=n.own_code)
+        got = {k: n.mark(root, c) for k, c in
+               repo.removals(n.root, resolve.words(subject) - present - set(removed), exclude=n.own_code).items()}
         removed |= got
         theirs.append((n, got))
     history = []
     if resolve.dead_paths(subject, tracked, in_code):
-        history = repo.path_changes(root, rev) + [c for n in also if n.outside for c in repo.path_changes(n.root)]
+        history = repo.path_changes(root, rev) + [(p, n.mark(root, c)) for n in also if n.outside
+                                                  for p, c in repo.path_changes(n.root)]
     # Names the code lacks, removed or never seen, may still be built at runtime from parts.
     never = resolve.words(subject) - present - set(removed)
     dead = [resolve.bare_path(m) for m in resolve.dead_paths(found, tracked, in_code)]
@@ -199,6 +201,14 @@ class Nested:
     code_only: tuple[str, ...]
     own_code: tuple[str, ...]
     outside: bool = False
+
+    def label(self, root: Path) -> str:
+        """How a report names this repository: its directory under `root`, or its path."""
+        return str(self.root) if self.outside else self.root.relative_to(root).as_posix()
+
+    def mark(self, root: Path, c: Change) -> Change:
+        """`c`, naming this repository as the one that holds its commit."""
+        return replace(c, repo=self.label(root))
 
 
 def nested(root: Path, dirs: tuple[str, ...]) -> tuple[Nested, ...]:
@@ -316,7 +326,7 @@ def shadowed(found: list[Mention], tracked: list[str], there: list[str], against
         return []
     gone: dict[str, Change] = {}
     for old, c in repo.path_changes(against):   # newest first, so the latest change wins
-        gone.setdefault(old, c)
+        gone.setdefault(old, replace(c, repo=str(against)))
     out = []
     for m in cands:
         p = resolve.bare_path(m)
@@ -331,11 +341,18 @@ def nest(outer: AuditResult, inner: AuditResult, prefix: str) -> AuditResult:
     `inner` made relative to `outer`'s root."""
     def moved(m: Mention) -> Mention:
         return replace(m, doc=prefix + m.doc)
+
+    def held(f: resolve.Finding) -> resolve.Finding:
+        """`f` with its doc under `prefix`, and its commit named as the nested repository's."""
+        c = f.change
+        if c is not None and not (c.repo and Path(c.repo).is_absolute()):
+            c = replace(c, repo=prefix + c.repo if c.repo else prefix.rstrip("/"))
+        return replace(f, mention=moved(f.mention), change=c)
     return replace(
         outer,
         docs=outer.docs + [prefix + d for d in inner.docs],
         mentions=outer.mentions + [moved(m) for m in inner.mentions],
-        findings=outer.findings + [replace(f, mention=moved(f.mention)) for f in inner.findings],
+        findings=outer.findings + [held(f) for f in inner.findings],
         unreadable=outer.unreadable + [prefix + d for d in inner.unreadable],
         skipped=outer.skipped + [prefix + d for d in inner.skipped],
         history_left_out=outer.history_left_out + [prefix + d for d in inner.history_left_out],

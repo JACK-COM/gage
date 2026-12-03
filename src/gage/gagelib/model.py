@@ -11,6 +11,7 @@ class Change:
     sha: str
     date: str
     renamed_to: str | None = None
+    repo: str | None = None  # the repository holding `sha`, when it is not the audited one
 
 
 @dataclass(frozen=True)

@@ -20,18 +20,18 @@ def _why(f: Finding) -> str:
     c = f.change
     part = f"{f.missing} " if f.missing != f.mention.text else ""
     if f.kind == "removed-name" and c:
-        return f"{part}left the code in {c.sha[:9]} ({c.date})"
+        return f"{part}left the code in {_at(c)} ({c.date})"
     if f.kind == "foreign-name" and c:
-        return (f"{part}left the code in {c.sha[:9]} ({c.date}), but no file holding it was named "
+        return (f"{part}left the code in {_at(c)} ({c.date}), but no file holding it was named "
                 f"{f.mention.segments[0]}: check whether the doc means it")
     if f.kind == "generated-name" and c:
-        return f"{part}left the code as a literal in {c.sha[:9]} ({c.date}), but the code still builds names from its parts"
+        return f"{part}left the code as a literal in {_at(c)} ({c.date}), but the code still builds names from its parts"
     if f.kind == "ambiguous-path" and c:
         return f"a path by this name was {_moved(c)} deep in the tree, but the doc gives no parent directory"
     if f.kind == "removed-path" and c:
         return _moved(c)
     if f.kind == "placeholder-name" and c:
-        return f"{part}left the code in {c.sha[:9]} ({c.date})"
+        return f"{part}left the code in {_at(c)} ({c.date})"
     if f.kind == "shadowed-path" and c:
         return f"this repository holds it; in the other it was {_moved(c)}"
     if f.kind == "unknown-own":
@@ -43,9 +43,14 @@ def _why(f: Finding) -> str:
     return f"{part}was never in this repository" if part else "never in this repository"
 
 
+def _at(c: Change) -> str:
+    """A commit as a person finds it: its short sha, after its repository when another holds it."""
+    return f"{c.repo}@{c.sha[:9]}" if c.repo else c.sha[:9]
+
+
 def _moved(c: Change) -> str:
     verb = f"renamed to {c.renamed_to}" if c.renamed_to else "deleted"
-    return f"{verb} in {c.sha[:9]} ({c.date})"
+    return f"{verb} in {_at(c)} ({c.date})"
 
 
 def _line(f: Finding) -> str:
@@ -136,6 +141,7 @@ def as_json(r: AuditResult) -> str:
             "kind": f.kind, "missing": f.missing, "certain": f.certain, "noisy": f.mention.noisy,
             "noted": f.noted,
             "commit": f.change.sha if f.change else None,
+            "commit_repo": f.change.repo if f.change else None,
             "date": f.change.date if f.change else None,
             "renamed_to": f.change.renamed_to if f.change else None,
         } for f in r.findings],

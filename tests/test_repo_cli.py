@@ -640,6 +640,7 @@ class AgainstTest(TempRepo):
         drift = {f["text"]: f["commit"] for f in got["findings"] if f["certain"]}
         head = git_out(self.app, "rev-parse", "HEAD")
         self.assertEqual(drift, {"gone()": head, "src/old.py": head})
+        self.assertEqual({f["commit_repo"] for f in got["findings"] if f["certain"]}, {str(self.app.resolve())})
         self.assertNotIn("kept()", {f["text"] for f in got["findings"]})
         self.assertNotIn("src/app.py", {f["text"] for f in got["findings"]})
         self.assertEqual(got["against"], str(self.app.resolve()))
@@ -654,8 +655,9 @@ class AgainstTest(TempRepo):
         self.commit({"src/old.py": "x = 2\n", "mine.py": "y = 1\n",
                      "notes/more.md": "See `src/` and `mine.py`.\n"})
         _, got = self.audit("--against", str(self.app))
-        shadowed = [(f["text"], f["commit"], f["certain"]) for f in got["findings"] if f["kind"] == "shadowed-path"]
-        self.assertEqual(shadowed, [("src/old.py", git_out(self.app, "rev-parse", "HEAD"), False)])
+        shadowed = [(f["text"], f["commit"], f["commit_repo"], f["certain"])
+                    for f in got["findings"] if f["kind"] == "shadowed-path"]
+        self.assertEqual(shadowed, [("src/old.py", git_out(self.app, "rev-parse", "HEAD"), str(self.app.resolve()), False)])
         # A path both still hold, or that only this one ever held, is not ambiguous.
         self.assertFalse({"src/app.py", "src/", "mine.py"} & {f["text"] for f in got["findings"]})
         out = io.StringIO()
@@ -1094,15 +1096,25 @@ class RuntimeBuiltTest(TempRepo):
         commit_all(api, "two")
 
         def drifted(*extra: str) -> set[tuple[str, str]]:
+            return {(f["doc"], f["text"]) for f in certain(*extra)}
+
+        def certain(*extra: str) -> list[dict]:
             out = io.StringIO()
             with redirect_stdout(out), redirect_stderr(io.StringIO()):
                 cli.main(["audit", "--all", "--json", "--root", str(self.root), *extra])
-            return {(f["doc"], f["text"]) for f in json.loads(out.getvalue())["findings"] if f["certain"]}
+            return [f for f in json.loads(out.getvalue())["findings"] if f["certain"]]
         self.assertIn(("docs/a.md", "held()"), drifted())
         self.assertEqual(drifted("--nested"), {("api/README.md", "gone()")})
-        # A root doc naming what the nested repository removed is drift, dated by its history.
+        # A root doc naming what the nested repository removed is drift, dated by its history,
+        # and every commit the nested repository holds is named as its own.
         self.commit({"docs/b.md": "See `gone()`.\n"}, "three")
-        self.assertIn(("docs/b.md", "gone()"), drifted("--nested"))
+        self.assertEqual({(f["doc"], f["text"], f["commit_repo"]) for f in certain("--nested")},
+                         {("docs/b.md", "gone()", "api"), ("api/README.md", "gone()", "api")})
+        text = io.StringIO()
+        with redirect_stdout(text), redirect_stderr(io.StringIO()):
+            cli.main(["audit", "--all", "--nested", "--root", str(self.root)])
+        self.assertIn(f"left the code in api@{git_out(api, 'rev-parse', 'HEAD')[:9]}", text.getvalue())
+        self.assertEqual({f["commit_repo"] for f in certain()}, {None})
         # --where narrows the nested repository's docs too.
         (api / "README.md").write_text("---\ncategory: api\n---\nCall `gone()`.\n")
         commit_all(api, "three")
