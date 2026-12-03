@@ -300,6 +300,9 @@ def check_text(r: CheckResult) -> str:
         out += ["", f"Blocking: {len(block)}", *(_flag_line(fl) for fl in block)]
     if warn:
         out += ["", f"Check by hand: {len(warn)}", *(_flag_line(fl) for fl in warn)]
+    if r.history_cut:
+        out += ["", f"A name above under \"Check by hand\" was not found in the newest {r.history_cut:,} commits; "
+                    "one removed before them is drift. `--full-history` dates it, and blocks if it is."]
     out += _unread_note(r.unread_formats)
     if not r.docs and r.narrowed:
         out += ["", "This change touches no doc in scope, so it adds no drift."]
@@ -318,6 +321,7 @@ def check_json(r: CheckResult) -> str:
         "emptied": r.emptied,
         "structure": r.structure,
         "narrowed": r.narrowed,
+        "history_cut": r.history_cut,
         "blocking": r.blocking,
         "flags": [{
             "doc": fl.finding.mention.doc, "line": fl.finding.mention.line, "text": fl.finding.mention.text,

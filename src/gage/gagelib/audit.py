@@ -128,7 +128,7 @@ def stems(tracked: list[str]) -> set[str]:
 
 def gather(root: Path, tracked: list[str], found: list[mentions_mod.Mention],
            rev: str | None = repo.WORKTREE, history_for: list[mentions_mod.Mention] | None = None,
-           also: tuple[Nested, ...] = ()) -> Facts:
+           also: tuple[Nested, ...] = (), history_limit: int | None = None) -> Facts:
     """Everything `resolve` needs about these mentions, from the code at `rev` and its
     history. History is read only for what the code lacks, and only for `history_for`
     when given (a check needs it for added lines alone), so its cost follows the drift.
@@ -151,13 +151,15 @@ def gather(root: Path, tracked: list[str], found: list[mentions_mod.Mention],
     for n in also:
         in_code |= repo.present(n.root, resolve.path_texts(found) - in_code, exclude=n.code_only, whole_word=False)
     subject = found if history_for is None else history_for
-    own = code_removals(root, repo.removals(root, resolve.words(subject) - present, exclude=OWN_CODE, rev=rev),
+    own = code_removals(root, repo.removals(root, resolve.words(subject) - present, exclude=OWN_CODE, rev=rev,
+                                            limit=history_limit),
                         commented)
     removed = dict(own)
     theirs: list[tuple[Nested, dict[str, Change]]] = []
     for n in also:  # the commit is the other repository's own, so only its history may read it
         got = {k: n.mark(root, c) for k, c in
-               repo.removals(n.root, resolve.words(subject) - present - set(removed), exclude=n.own_code).items()}
+               repo.removals(n.root, resolve.words(subject) - present - set(removed), exclude=n.own_code,
+                             limit=history_limit).items()}
         removed |= got
         theirs.append((n, got))
     history = []

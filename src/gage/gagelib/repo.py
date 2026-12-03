@@ -646,7 +646,8 @@ MIN_CHUNK = 2000
 SERIAL_FIRST = 1000
 
 
-def removals(root: Path, words: Iterable[str], exclude: Iterable[str], rev: str | None = WORKTREE) -> dict[str, Change]:
+def removals(root: Path, words: Iterable[str], exclude: Iterable[str], rev: str | None = WORKTREE,
+             limit: int | None = None) -> dict[str, Change]:
     """For each word, the newest commit whose diff removed a line holding it, from code
     outside `exclude` and the files .gitattributes marks vendored or generated. Called
     only for words the code no longer has, so that commit is
@@ -658,7 +659,10 @@ def removals(root: Path, words: Iterable[str], exclude: Iterable[str], rev: str 
     line's identifier tokens are compared against them directly.
 
     A data file deleted whole (DATA_FILES) removes no name: docs often define vocabulary
-    that only working files used, and deleting those files leaves the vocabulary standing."""
+    that only working files used, and deleting those files leaves the vocabulary standing.
+
+    With `limit`, only the newest `limit` commits are read: a word never in the code would
+    otherwise walk the whole history, which on a tree of hundreds of thousands of commits takes minutes."""
     start = _history_start(root, rev)
     if start is None or not words:
         return {}
@@ -667,13 +671,23 @@ def removals(root: Path, words: Iterable[str], exclude: Iterable[str], rev: str 
     lock, stop = threading.Lock(), threading.Event()
     # Most names left the code recently, so the newest SERIAL_FIRST commits are walked
     # alone first; listing the whole history to slice it costs CPython 96 seconds.
-    seen = _walk(root, [*start, "-n", str(SERIAL_FIRST)], spec, None, set(words), 0, claimed, lock, stop)
+    first = SERIAL_FIRST if limit is None else min(SERIAL_FIRST, limit)
+    seen = _walk(root, [*start, "-n", str(first)], spec, None, set(words), 0, claimed, lock, stop)
     pending = set(words) - set(claimed)
-    if pending and seen >= SERIAL_FIRST:
-        commits = _git(root, "rev-list", *start, *spec).decode().split()[SERIAL_FIRST:]
+    if pending and seen >= first and (limit is None or limit > first):
+        cap = [] if limit is None else ["-n", str(limit)]
+        commits = _git(root, "rev-list", *cap, *start, *spec).decode().split()[first:]
         if commits:  # `git log --no-walk --stdin` given nothing walks HEAD instead
             _walk_slices(root, spec, commits, pending, claimed, lock, stop)
     return _mark_vendored(root, {w: change for w, (_, change) in claimed.items()})
+
+
+def longer_than(root: Path, n: int, rev: str | None = WORKTREE) -> bool:
+    """Whether the history up to `rev` holds more than `n` commits."""
+    start = _history_start(root, rev)
+    if start is None:
+        return False
+    return len(_git(root, "rev-list", "-n", str(n + 1), *start).split()) > n
 
 
 def _mark_vendored(root: Path, dated: dict[str, Change]) -> dict[str, Change]:
