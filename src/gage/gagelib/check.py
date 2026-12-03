@@ -43,6 +43,7 @@ class CheckResult:
     unread_formats: list[str] = field(default_factory=list)
     selection: where.Selection | None = None  # what `--where` chose, on either side of the change
     emptied: bool = False  # `--where` matched docs at the base and none at the head
+    narrowed: bool = False  # the change touched only docs, adding or editing them, so only they were read
     structure: bool = True  # ast-grep was on PATH, so comments were checked and a name only they hold was not live
 
     @property
@@ -171,12 +172,19 @@ def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...
         if not docs:   # nothing to read: the caller judges the empty selection without the walk
             return CheckResult(root, base, head, [], [], left_out, scope.unread(tracked, sel), chosen, emptied,
                                structure=structure.available())
+    change = repo.changed(root, base, head)
+    # A change that only adds or edits docs leaves every other doc as true as it was: names
+    # resolve against code alone, and no path any doc cites went away. Only its docs are read.
+    narrowed = all(scope.is_doc(p) and s in ("A", "M") for s, p in change)
+    if narrowed:
+        mine = {p for _, p in change}
+        docs = [d for d in docs if d in mine]
     found: list[mentions_mod.Mention] = []
     for doc in docs:
         if doc in texts:
             found.extend(mentions_mod.extract(doc, texts[doc]))
     added = repo.added_lines(root, base, head, scope.DOC_GLOBS)
-    if comments and structure.available():
+    if comments and structure.available() and not narrowed:
         # A code comment is a doc the code carries: its backticked names resolve like a doc's.
         code = [p for p in structure.own_code(root, head) if sel.is_whole_repo() or scope.under(p, sel.paths)]
         code_texts = repo.read_many(root, code, head)
@@ -218,7 +226,7 @@ def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...
             flags.append(Flag(f, "cites-drift"))
         elif on_added and f.kind in ("unknown-name", "unknown-own", "unknown-in-tree", "unknown-path"):
             flags.append(Flag(f, "added-unknown"))
-    if comments and structure.available():
+    if comments and structure.available() and not narrowed:
         flags += _params_gone(root, base, code_texts, added)
     return CheckResult(root, base, head, docs, flags, left_out, scope.unread(tracked, sel), chosen, emptied,
-                       structure=structure.available())
+                       structure=structure.available(), narrowed=narrowed)

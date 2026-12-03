@@ -394,6 +394,22 @@ def renamed(root: Path, base: str, head: str) -> dict[str, str]:
     return {tokens[i + 1]: tokens[i + 2] for i in range(0, len(tokens) - 2, 3) if tokens[i].startswith("R")}
 
 
+def changed(root: Path, base: str, head: str) -> list[tuple[str, str]]:
+    """(status letter, path at `head`) for each file the change from `base` to `head`
+    (INDEX for what is staged) touches, renames paired."""
+    target = ["--cached", base] if head == INDEX else [base, head]
+    out = _git(root, "diff", "--name-status", "-M", "-l0", "-z", "--no-color", *target)
+    tokens = [t for t in out.decode("utf-8", "replace").split("\0")]
+    got: list[tuple[str, str]] = []
+    i = 0
+    while i < len(tokens) and tokens[i]:
+        status = tokens[i][:1]
+        width = 3 if status in ("R", "C") else 2
+        got.append((status, tokens[i + width - 1]))
+        i += width
+    return got
+
+
 def added_lines(root: Path, base: str, head: str | None, globs: Iterable[str]) -> dict[str, set[int]]:
     """Lines each matching file gains between `base` and `head` (INDEX for what is staged),
     by their numbers at `head`. File names come from `--name-only -z`, matched to patches by

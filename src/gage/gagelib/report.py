@@ -285,6 +285,8 @@ def check_text(r: CheckResult) -> str:
     warn = sorted((fl for fl in r.flags if not fl.blocking), key=lambda fl: (fl.finding.mention.doc, fl.finding.mention.line))
     head = "staged changes" if r.head == ":" else r.head[:9]
     out = [f"gage check: {head} against {r.base[:9]}, {len(r.docs)} docs",
+           *(["The change only adds or edits docs, so only they were read: nothing else could go false."]
+             if r.narrowed else []),
            *selection_lines(r.selection), *_history_note(r.history_left_out),
            *([] if r.structure else [NO_AST_GREP, "A change that leaves a removed name only in a comment "
                                      "passes here, and blocks where ast-grep is installed."])]
@@ -299,7 +301,9 @@ def check_text(r: CheckResult) -> str:
     if warn:
         out += ["", f"Check by hand: {len(warn)}", *(_flag_line(fl) for fl in warn)]
     out += _unread_note(r.unread_formats)
-    if not r.docs:
+    if not r.docs and r.narrowed:
+        out += ["", "This change touches no doc in scope, so it adds no drift."]
+    elif not r.docs:
         out += ["", "No docs read, so nothing was checked."]
     elif not r.blocking:
         out += ["", "This change adds no drift" + (" to the docs read." if r.unread_formats else ".")]
@@ -313,6 +317,7 @@ def check_json(r: CheckResult) -> str:
         "selection": r.selection.as_dict() if r.selection else None,
         "emptied": r.emptied,
         "structure": r.structure,
+        "narrowed": r.narrowed,
         "blocking": r.blocking,
         "flags": [{
             "doc": fl.finding.mention.doc, "line": fl.finding.mention.line, "text": fl.finding.mention.text,

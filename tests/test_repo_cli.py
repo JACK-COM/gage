@@ -1458,6 +1458,26 @@ class CheckTest(TempRepo):
         self.assertEqual(code, 0, out)
         self.assertIn("adds no drift", out)
 
+    def test_a_docs_only_change_reads_only_its_docs(self) -> None:
+        """Only an added or edited doc can go false when no code changes; a deleted or
+        renamed doc may be cited by another, so it reads every doc."""
+        self.commit({"guide.md": "Call `keep_name`.\n"}, "two")
+        (self.root / "guide.md").write_text("Call `keep_name` and `old_gone`.\n", encoding="utf-8")
+        git(self.root, "add", "-A")
+        _, out = self.run_check("--json")
+        got = json.loads(out)
+        self.assertTrue(got["narrowed"])
+        self.assertEqual(got["docs"], 1)
+        self.assertEqual([(f["text"], f["reason"]) for f in got["flags"]], [("old_gone", "added-unknown")])
+        git(self.root, "mv", "guide.md", "moved.md")
+        _, out = self.run_check("--json")
+        self.assertFalse(json.loads(out)["narrowed"])
+        git(self.root, "mv", "moved.md", "guide.md")
+        (self.root / "b.py").write_text("x = 1\n", encoding="utf-8")
+        git(self.root, "add", "-A")
+        _, out = self.run_check("--json")
+        self.assertFalse(json.loads(out)["narrowed"])
+
     def test_staged_removal_blocks(self) -> None:
         (self.root / "a.py").write_text("def keep_name():\n    pass\n", encoding="utf-8")
         git(self.root, "add", "-A")
