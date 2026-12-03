@@ -11,6 +11,7 @@ from typing import NamedTuple
 
 from . import mentions as mentions_mod
 from . import frontmatter, locketroles, repo, resolve, scope, sphinx, structure, where
+from . import suspects as suspects_mod
 from .mentions import Mention
 from .model import Change, Facts
 
@@ -38,6 +39,7 @@ class AuditResult:
     against_docs: dict[str, Path] = field(default_factory=dict)  # docs whose front matter names their own
     against_errors: list[str] = field(default_factory=list)      # front-matter values that name no repository
     structure: bool = True  # ast-grep read the code's structure: names only in comments are not live
+    suspects: list[suspects_mod.Suspect] | None = None  # changed and cited, when asked for
 
 
 class Plan(NamedTuple):
@@ -335,7 +337,8 @@ def against_of(root: Path, docs: list[str]) -> tuple[dict[str, Path], list[str]]
 
 def run(root: Path, sel: scope.Scope, noisy: bool = False,
         planned: Plan | None = None,
-        also: tuple[str, ...] = (), against: Path | None = None, comments: bool = True) -> AuditResult:
+        also: tuple[str, ...] = (), against: Path | None = None, comments: bool = True,
+        suspects: bool = False) -> AuditResult:
     """The audit of `root`'s docs. Names and paths in the nested repositories `also`
     (directories relative to `root`) count as present, and so do those of the repository
     `against`, whose history dates what it removed: for docs that describe code kept there.
@@ -354,8 +357,10 @@ def run(root: Path, sel: scope.Scope, noisy: bool = False,
     findings: list[resolve.Finding] = []
     for target, part in groups.items():
         findings += _resolve(root, tracked, part, also, target)
+    flagged = {f.mention for f in findings}
+    suspected = suspects_mod.find(root, [m for m in found if m not in flagged]) if suspects else None
     return AuditResult(root, docs, found, findings, unreadable, skipped, left_out, scope.unread(tracked, sel),
-                       chosen, against, repo.history_reach(root), own, errors, structure.available())
+                       chosen, against, repo.history_reach(root), own, errors, structure.available(), suspected)
 
 
 def _resolve(root: Path, tracked: list[str], found: list[Mention], also: tuple[str, ...],

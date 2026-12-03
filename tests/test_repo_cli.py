@@ -1678,5 +1678,58 @@ class CommentMentionTest(TempRepo):
         self.assertEqual(quiet["flags"], [])
 
 
+
+@unittest.skipUnless(shutil.which("ast-grep"), "ast-grep is not on PATH")
+class SuspectTest(TempRepo):
+    """--suspects lists a doc line citing a live name whose signature changed after the line
+    was written. A body change, a reformat a .git-blame-ignore-revs names, a test's namesake
+    and a bare lowercase word name nothing."""
+
+    def commit(self, files: dict[str, str | None], msg: str = "c") -> None:
+        # Commits a day apart: blame compares commit times, which one second cannot order.
+        # The shared helper clears GIT_* variables, so this one commits by itself.
+        self.when = getattr(self, "when", 1_700_000_000) + 86_400
+        for rel, body in files.items():
+            (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / rel).write_text(body or "", encoding="utf-8")
+        stamp = f"{self.when} +0000"
+        env = {**os.environ, "GIT_COMMITTER_DATE": stamp, "GIT_AUTHOR_DATE": stamp}
+        for args in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c",
+                                    f"core.hooksPath={os.devnull}", "commit", "-q", "-m", msg]):
+            subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True, env=env)
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.commit({"lib.py": "class Client:\n    def fetch(self, url):\n        return url\n\n"
+                               "    def close(self):\n        pass\n",
+                     "tests/test_lib.py": "def helper():\n    pass\n",
+                     "README.md": "Call `Client.fetch` and `Client.close`, then `helper()`; set `close`.\n"})
+
+    def suspects(self) -> set[tuple[str, int]]:
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            cli.main(["audit", "--all", "--suspects", "--json", "--root", str(self.root)])
+        return {(s["text"], s["defined_line"]) for s in json.loads(out.getvalue())["suspects"]}
+
+    def test_a_signature_change_after_the_doc_line_is_a_suspect(self) -> None:
+        self.commit({"lib.py": "class Client:\n    def fetch(self, url, timeout):\n        return url\n\n"
+                               "    def close(self):\n        return None\n",
+                     "tests/test_lib.py": "def helper(x):\n    pass\n"}, "change")
+        self.assertEqual(self.suspects(), {("Client.fetch", 2)})
+
+    def test_a_reformat_the_ignore_file_names_dates_nothing(self) -> None:
+        self.commit({"lib.py": "class Client:\n    def fetch(self, url,):\n        return url\n\n"
+                               "    def close(self):\n        pass\n"}, "reformat")
+        sha = git_out(self.root, "rev-parse", "HEAD")
+        self.commit({".git-blame-ignore-revs": sha + "\n"}, "ignore it")
+        self.assertEqual(self.suspects(), set())
+
+    def test_without_the_flag_there_is_no_suspect_list(self) -> None:
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            cli.main(["audit", "--all", "--json", "--root", str(self.root)])
+        self.assertIsNone(json.loads(out.getvalue())["suspects"])
+
+
 if __name__ == "__main__":
     unittest.main()

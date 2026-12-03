@@ -86,7 +86,8 @@ def cmd_audit(a: argparse.Namespace) -> int:
             return 3
     if nested and not a.nested:
         _nested_note(nested)
-    result = audit.run(root, sel, noisy=a.noisy, planned=planned, also=also, against=against, comments=a.comments)
+    result = audit.run(root, sel, noisy=a.noisy, planned=planned, also=also, against=against, comments=a.comments,
+                       suspects=a.suspects)
     for d, p in inner_plans.items():
         result = audit.nest(result, audit.run(root / d, inner, noisy=a.noisy, planned=p), d)
     if chosen:
@@ -308,6 +309,12 @@ def parser() -> argparse.ArgumentParser:
         "--noisy",
         action="store_true",
         help="also judge unmarked names in prose (never blocking)",
+    )
+    a.add_argument(
+        "--suspects",
+        action="store_true",
+        help="also list doc lines citing a live name whose definition changed after the line was written "
+        "(needs ast-grep; never blocking)",
     )
     a.add_argument(
         "--no-comments",

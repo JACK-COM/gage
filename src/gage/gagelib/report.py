@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import posixpath
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 from .where import describe
@@ -165,6 +166,7 @@ def text(r: AuditResult, unknown: bool = False) -> str:
         out += ["", f"Held only in code comments: {len(commented)} names, mostly concepts the comments discuss; "
                     "--unknown lists them."]
     out += _section("Unmarked names in prose, from --noisy (never blocking)", noisy)
+    out += _suspect_lines(r)
     if r.unreadable:
         out += ["", f"Not read (unreadable, or not UTF-8 text): {', '.join(r.unreadable)}"]
     if r.skipped:
@@ -201,7 +203,35 @@ def as_json(r: AuditResult) -> str:
         "structure": r.structure,
         "against_docs": {d: str(p) for d, p in sorted(r.against_docs.items())},
         "against_errors": r.against_errors,
+        "suspects": None if r.suspects is None else [{
+            "doc": s.mention.doc, "line": s.mention.line, "text": s.mention.text,
+            "defined_in": s.definition.path, "defined_line": s.definition.start,
+            "commit": s.sha, "changed": _day(s.changed), "written": _day(s.written),
+        } for s in r.suspects],
     }, indent=2)
+
+
+# A long list of suspects is read newest first; the rest wait in --json.
+SUSPECTS_SHOWN = 20
+
+
+def _day(t: int) -> str:
+    return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d")
+
+
+def _suspect_lines(r: AuditResult) -> list[str]:
+    """Changed and cited, from --suspects: never drift, so never blocking."""
+    if r.suspects is None:
+        return []
+    if not r.suspects:
+        return ["", "Changed and cited (--suspects): no cited definition changed after its doc line was written."]
+    recent = sorted(r.suspects, key=lambda s: -s.changed)[:SUSPECTS_SHOWN]
+    more = len(r.suspects) - len(recent)
+    return ["", f"Changed and cited: the signature changed after the doc line was written; check the doc "
+                f"still describes it: {len(r.suspects)}" + (f", the {len(recent)} most recent shown" if more else ""),
+            *(f"  {s.mention.doc}:{s.mention.line}  `{s.mention.text}`  {s.definition.path}:{s.definition.start} "
+              f"changed {_day(s.changed)} ({s.sha[:9]}), line written {_day(s.written)}" for s in recent),
+            *([f"  {more} more: --json lists every one, or name paths to narrow the audit."] if more else [])]
 
 
 def selection_lines(s: Selection | None) -> list[str]:
