@@ -84,6 +84,28 @@ class RepoTest(TempRepo):
         self.assertEqual(set(repo.removals(self.root, words, exclude=())),
                          {"dropped_key", "old_func", "cmake_target", "shared_w"})
 
+    def test_a_move_into_vendored_code_dates_no_drift(self) -> None:
+        """A commit moving a holder into a vendored path removes the name from the
+        repository's own code only on the walk's side; the vendored copy later dropping it
+        is a vendor change. The plain deletion beside it is the control: it still drifts."""
+        self.commit({".gitattributes": "vendor/** linguist-vendored\n",
+                     "own/x.py": "def moved_name():\n    pass\n", "own/y.py": "def gone_name():\n    pass\n",
+                     "README.md": "Call `moved_name` or `gone_name`.\n"})
+        self.commit({"own/x.py": None, "vendor/x.py": "def moved_name():\n    pass\n", "own/y.py": None},
+                    "move x into vendor, delete y")
+        move = git_out(self.root, "rev-parse", "HEAD")
+        self.commit({"vendor/x.py": "def other():\n    pass\n"}, "vendor bump")
+        dated = repo.removals(self.root, {"moved_name", "gone_name"}, exclude=())
+        self.assertEqual(dated["moved_name"].sha, move)
+        self.assertTrue(dated["moved_name"].vendored)
+        self.assertFalse(dated["gone_name"].vendored)
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            cli.main(["audit", "--all", "--json", "--root", str(self.root)])
+        kinds = {f["text"]: (f["kind"], f["certain"]) for f in json.loads(out.getvalue())["findings"]}
+        self.assertEqual(kinds["moved_name"], ("vendored-name", False))
+        self.assertEqual(kinds["gone_name"], ("removed-name", True))
+
     def test_newest_removal_wins_and_never_present_is_absent(self) -> None:
         self.commit({"a.py": "twice = 1\n"}, "add")
         self.commit({"a.py": "\n"}, "first removal")

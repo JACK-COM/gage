@@ -16,6 +16,7 @@ import sys
 import threading
 from collections.abc import Generator, Iterable
 from contextlib import closing
+from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -128,8 +129,8 @@ def _globs(globs: Iterable[str], magic: str = "") -> list[str]:
 # Files .gitattributes marks as not the repository's own, in both spellings GitHub reads.
 # git reads attributes from the work tree, never from the commit searched: they cover
 # older commits only while the work tree's .gitattributes still marks those paths.
-_NOT_OWN = tuple(f":(exclude,attr:{a})" for a in (
-    "linguist-vendored", "linguist-vendored=true", "linguist-generated", "linguist-generated=true"))
+_NOT_OWN_ATTRS = ("linguist-vendored", "linguist-vendored=true", "linguist-generated", "linguist-generated=true")
+_NOT_OWN = tuple(f":(exclude,attr:{a})" for a in _NOT_OWN_ATTRS)
 
 
 def _pathspec(exclude: Iterable[str], *, own: bool = False) -> list[str]:
@@ -537,7 +538,25 @@ def removals(root: Path, words: Iterable[str], exclude: Iterable[str], rev: str 
         commits = _git(root, "rev-list", *start, *spec).decode().split()[SERIAL_FIRST:]
         if commits:  # `git log --no-walk --stdin` given nothing walks HEAD instead
             _walk_slices(root, spec, commits, pending, claimed, lock, stop)
-    return {w: change for w, (_, change) in claimed.items()}
+    return _mark_vendored(root, {w: change for w, (_, change) in claimed.items()})
+
+
+def _mark_vendored(root: Path, dated: dict[str, Change]) -> dict[str, Change]:
+    """`dated`, each change marked vendored where its commit also added the word in a file
+    .gitattributes marks vendored or generated: the name moved into bundled code there,
+    which the walk cannot see, since it reads only the repository's own files."""
+    by_sha: dict[str, set[str]] = {}
+    for w, c in dated.items():
+        by_sha.setdefault(c.sha, set()).add(w)
+    out = dict(dated)
+    for sha, words in by_sha.items():
+        raw = _git(root, "show", "--format=", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", sha,
+                   "--", *(f":(attr:{a})" for a in _NOT_OWN_ATTRS), ok=(0, 1))
+        added = {w for line in raw.decode("utf-8", "replace").splitlines()
+                 if line.startswith("+") and not line.startswith("+++") for w in WORD.findall(line)}
+        for w in words & added:
+            out[w] = replace(out[w], vendored=True)
+    return out
 
 
 def _walk_slices(root: Path, spec: list[str], commits: list[str], words: set[str],

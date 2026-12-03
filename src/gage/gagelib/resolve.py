@@ -32,6 +32,7 @@ PLACEHOLDER_NAME = re.compile(
 class Finding:
     mention: Mention
     kind: str              # "removed-name", "removed-path", "generated-name", "foreign-name", "ambiguous-path",
+                           # "vendored-name",
                            # "placeholder-name", or "shadowed-path" (which audit.shadowed adds),
                            # "unknown-name", "unknown-own", "unknown-built", "unknown-in-tree" or
                            # "unknown-path"
@@ -278,7 +279,10 @@ def resolve(mentions: list[Mention], facts: Facts) -> list[Finding]:
                 out.append(Finding(m, "placeholder-name", drifted, facts.removed[drifted]))
             continue
         drifted = real or drifted
-        if drifted and drifted in facts.built:
+        if drifted and facts.removed[drifted].vendored:
+            # Moved into bundled code, which later dropped it: a vendor change, never drift.
+            out.append(Finding(m, "vendored-name", drifted, facts.removed[drifted]))
+        elif drifted and drifted in facts.built:
             out.append(Finding(m, "generated-name", drifted, facts.removed[drifted]))
         elif drifted and m.text in facts.foreign and not m.noted:
             out.append(Finding(m, "foreign-name", drifted, facts.removed[drifted]))

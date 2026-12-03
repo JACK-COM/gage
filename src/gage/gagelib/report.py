@@ -24,6 +24,9 @@ def _why(f: Finding, never: str = "never in this repository") -> str:
     if f.kind == "foreign-name" and c:
         return (f"{part}left the code in {_at(c)} ({c.date}), but no file holding it was named "
                 f"{f.mention.segments[0]}: check whether the doc means it")
+    if f.kind == "vendored-name" and c:
+        return (f"{part}moved into bundled third-party code in {_at(c)} ({c.date}), "
+                "which has since dropped it: check whether the doc means it")
     if f.kind == "generated-name" and c:
         return f"{part}left the code as a literal in {_at(c)} ({c.date}), but the code still builds names from its parts"
     if f.kind == "ambiguous-path" and c:
@@ -111,6 +114,7 @@ def text(r: AuditResult, unknown: bool = False) -> str:
     generated = [f for f in r.findings if f.kind == "generated-name" and not f.mention.noisy]
     bare = [f for f in r.findings if f.kind == "ambiguous-path" and not f.mention.noisy]
     foreign = [f for f in r.findings if f.kind == "foreign-name" and not f.mention.noisy]
+    vendored = [f for f in r.findings if f.kind == "vendored-name" and not f.mention.noisy]
     noted = [f for f in r.findings if f.noted]
     shadowed = [f for f in r.findings if f.kind == "shadowed-path" and not f.mention.noisy]
     example = [f for f in r.findings if f.kind == "placeholder-name" and not f.mention.noisy]
@@ -126,6 +130,7 @@ def text(r: AuditResult, unknown: bool = False) -> str:
     out += _section("Possibly built at runtime: check by hand", generated)
     out += _section("A bare name that matches only a path deleted deep in the tree: check by hand", bare)
     out += _section("Drift under another project's module name: check by hand", foreign)
+    out += _section("Moved into bundled third-party code, which later dropped it: check by hand", vendored)
     out += _section("Drift a removal note cites, likely on purpose: check by hand", noted)
     out += _section("A path this repository holds, but the repository it is audited against deleted: "
                     "check which one the doc means", shadowed)

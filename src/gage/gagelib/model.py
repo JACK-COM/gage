@@ -14,6 +14,9 @@ class Change:
     # The repository holding `sha` when it is not the audited one: a nested repository's
     # directory under the root (`api`, `ws/api`), or an --against repository's absolute path.
     repo: str | None = None
+    # The same commit added the name in a vendored or generated file: it moved into bundled
+    # third-party code, and a later change there, never the repository's own, dropped it.
+    vendored: bool = False
 
 
 @dataclass(frozen=True)
