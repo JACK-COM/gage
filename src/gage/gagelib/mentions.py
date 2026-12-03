@@ -217,6 +217,17 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
     # removal heading does its section; "Removed `x`. Also:" passes nothing down.
     items: list[tuple[int, bool]] = []
     para_item: int | None = None  # the indent of the item this paragraph opens, if it does
+    # A block (lines up to a blank line, heading or fence) noting a name's removal notes it on
+    # every line: a version-history block names a flag, then says "Feature flag `x` removed".
+    block: list[tuple[int, str]] = []
+    block_noted: set[str] = set()
+
+    def end_block() -> None:
+        for i, key in block:
+            if key in block_noted and not out[i].noted:
+                out[i] = replace(out[i], noted=True)
+        block.clear()
+        block_noted.clear()
 
     def flush() -> None:
         nonlocal para_note, first, para_item
@@ -240,8 +251,10 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
             key = out[i].text.removesuffix("()")   # `x` and `x()` are one name
             noted = any(a <= at < b for a, b in ranges) or key in repeated
             out[i] = replace(out[i], issues=cited or out[i].issues, noted=noted or out[i].noted)
+            block.append((i, key))
             if noted:
                 noted_here.add(key)
+                block_noted.add(key)
         if first:
             repeated.update(noted_here)
             first = False
@@ -255,6 +268,7 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
             if fence is None:
                 if not (marker[0] == "`" and "`" in info):
                     flush()
+                    end_block()
                     fence = (marker[0], len(marker))
                     continue
             elif marker[0] == fence[0] and len(marker) >= fence[1] and not info.strip():
@@ -266,6 +280,8 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
         heading = HEADING.match(line)
         if heading or not line.strip() or ITEM.match(line):
             flush()
+        if heading or not line.strip():
+            end_block()
         item = ITEM.match(line)
         indent = len(line) - len(line.lstrip())
         if heading:
@@ -304,4 +320,5 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
             flush()
             first = True
     flush()
+    end_block()
     return doc_local(out, local)

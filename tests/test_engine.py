@@ -141,6 +141,18 @@ class RemovalSectionTest(unittest.TestCase):
         noted = {m.text for m in mentions.extract("a.md", text) if m.noted}
         self.assertEqual(noted, {"gone_hook", "gone_deeper", "gone_format", "old_x"})
 
+    def test_a_removal_note_covers_its_name_across_the_block(self) -> None:
+        """A version-history block names a flag, then notes its removal on another line."""
+        text = ("> - Introduced in 15.1 with a flag named `my_flag`. Disabled by default.\n"
+                "> - Feature flag `my_flag` removed in 16.0.\n"
+                "\n"
+                "- Introduced behind `other_flag`.\n"
+                "- Generally available. Feature flag `other_flag` removed.\n"
+                "\n"
+                "Call `my_flag` here, a block apart.\n")
+        noted = [(m.line, m.text) for m in mentions.extract("a.md", text) if m.noted]
+        self.assertEqual(noted, [(1, "my_flag"), (2, "my_flag"), (4, "other_flag"), (5, "other_flag")])
+
     def test_section_under_a_removal_heading_is_noted_to_the_next_peer_heading(self) -> None:
         text = ("# Guide\n\n`a_one` here.\n\n## Removed deprecated features\n\n- `b_two`\n"
                 "- `c_three` is replaced by `d_four`\n\n### Detail\n\n`e_five`\n\n## Next\n\n`f_six`\n"
