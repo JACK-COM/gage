@@ -313,17 +313,18 @@ def against_target(given: Path, root: Path) -> Path:
     neither."""
     given = given.expanduser().resolve()
     if not given.is_dir():
-        raise ValueError(f"{given} is not a directory")
+        raise ValueError("it is not a directory")
     try:
         top = repo.find_root(given)
     except repo.RepoError:
         return repo.plain_directory(given)
     if given != top and repo.ignored(top, [given.relative_to(top).as_posix()]):
         return repo.plain_directory(given)  # Homebrew's Cellar, inside a repository that ignores it
+    repo.forget_plain(top)
     if top == root.resolve():
-        raise ValueError(f"{given} is the repository being audited")
+        raise ValueError("it is the repository being audited")
     if given != top:
-        raise ValueError(f"{given} is inside the repository {top}; name its top directory")
+        raise ValueError(f"it is inside the repository {top}; name its top directory")
     return top
 
 
@@ -360,6 +361,7 @@ def run(root: Path, sel: scope.Scope, noisy: bool = False,
     docs that describe code kept there.
     A doc whose front matter names its own repository under AGAINST_KEY resolves against
     that one instead."""
+    repo.forget_plain(root)
     tracked, docs, left_out, chosen = planned or plan(root, sel)
     found, unreadable, skipped = read_docs(root, docs, noisy)
     stale: list[resolve.Finding] = []

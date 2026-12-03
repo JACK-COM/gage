@@ -233,6 +233,11 @@ class Defined:
     last: int       # the node's last line: what it encloses
 
 
+# Swift's initializers carry no name node, so the shared language table cannot list them;
+# Gage reads them by kind, named `init`, for the parameter check.
+_SWIFT_INIT = "id: swift-init\nlanguage: swift\nrule:\n  kind: init_declaration"
+
+
 def definitions(files: dict[str, str]) -> tuple[list[Defined], set[str]]:
     """(every definition the table's rules find in `files`, the languages ast-grep refused)."""
     if not files or not available():
@@ -260,11 +265,6 @@ def definitions(files: dict[str, str]) -> tuple[list[Defined], set[str]]:
             out.append(Defined(name, h["file"], start, start + _signature_lines(h["text"], entry["kind"]) - 1,
                                h["range"]["end"]["line"] + 1))
     return out, refused
-
-
-# Swift's initializers carry no name node, so the shared language table cannot list them;
-# Gage reads them by kind, named `init`, for the parameter check.
-_SWIFT_INIT = "id: swift-init\nlanguage: swift\nrule:\n  kind: init_declaration"
 
 
 def _defined_name(header: str) -> str | None:

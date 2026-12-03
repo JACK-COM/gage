@@ -166,6 +166,7 @@ def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...
     """The flags a change from `base` to `head` raises. Names and paths in the nested
     repositories `also` resolve against their working trees and date by their history;
     their own docs are not checked, since the change never touched them."""
+    repo.forget_plain(root)
     tracked = repo.tracked(root, head)
     subs = audit.nested(root, also)   # leaves the scope configured for the last of them
     audit.configure(root, tracked, head)
@@ -182,7 +183,7 @@ def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...
     change = repo.changed(root, base, head)
     # A change that only adds or edits docs leaves every other doc as true as it was: names
     # resolve against code alone, and no path any doc cites went away. Only its docs are read.
-    narrowed = all(scope.is_doc(p) and s in ("A", "M") for s, p in change)
+    narrowed = bool(change) and all(scope.is_doc(p) and s in ("A", "M") for s, p in change)
     if narrowed:
         mine = {p for _, p in change}
         docs = [d for d in docs if d in mine]
@@ -237,7 +238,8 @@ def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...
     if comments and structure.available() and not narrowed:
         flags += _params_gone(root, base, code_texts, added)
     cut = None
-    if limit is not None and any(fl.reason == "added-unknown" for fl in flags) and repo.longer_than(root, limit, head):
+    if limit is not None and any(fl.reason == "added-unknown" for fl in flags) and (
+            repo.longer_than(root, limit, head) or any(repo.longer_than(n.root, limit) for n in subs)):
         cut = limit
     return CheckResult(root, base, head, docs, flags, left_out, scope.unread(tracked, sel), chosen, emptied,
                        structure=structure.available(), narrowed=narrowed, history_cut=cut)

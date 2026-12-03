@@ -142,6 +142,8 @@ def cmd_check(a: argparse.Namespace) -> int:
         print(f"gage: this change removes the last doc where {where.describe(sel.where)}, "
               "and --allow-empty passes it", file=sys.stderr)
         result = replace(result, emptied=False)
+    if a.json and a.format not in ("text", "json"):
+        raise UsageError(f"give --json or --format {a.format}, not both")
     form = "json" if a.json else a.format
     print({"json": report.check_json, "codequality": report.check_codequality, "junit": report.check_junit,
            "text": report.check_text}[form](result))
