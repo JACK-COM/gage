@@ -209,6 +209,17 @@ class CliTest(TempRepo):
         code, out, _ = self.run_cli("check", "HEAD~1..HEAD", "--json", "--root", str(self.root))
         self.assertEqual((code, json.loads(out)["history_left_out"]), (0, ["CHANGELOG.md"]))
 
+    def test_a_placeholder_name_is_never_certain_drift(self) -> None:
+        self.commit({"c.py": "def foo():\n    pass\n\ndef my_live():\n    pass\n"})
+        self.commit({"c.py": "def my_live():\n    pass\n"})
+        self.commit({"docs/p.md": "Call `foo()`, `my_live()`, `your_func()`, `MyModel.save()` and `app1.views`.\n"})
+        out = self.run_cli("audit", "--all", "--json", "--unknown")[1]
+        rows = sorted((f["text"], f["kind"], f["certain"]) for f in json.loads(out)["findings"] if f["doc"] == "docs/p.md")
+        self.assertEqual(rows, [("foo()", "placeholder-name", False)])
+        text = self.run_cli("audit", "--all")[1]
+        self.assertIn("A placeholder name (foo, your_x, app1) the code once held", text)
+        self.assertIn("foo left the code in", text)
+
     def test_a_doc_citing_its_removal_commits_issue_is_noted(self) -> None:
         self.commit({"b.py": "def gone_fn():\n    pass\n"})
         self.commit({"b.py": "x = 2\n"}, "Drop the helper (#4321)")
