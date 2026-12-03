@@ -91,7 +91,10 @@ def _section(title: str, rows: list[Finding], never: str = "never in this reposi
 
 
 def _here(r: AuditResult) -> str:
-    return "this repository or the one it is audited against" if r.against else "this repository"
+    if not r.against:
+        return "this repository"
+    return "this repository or the one it is audited against" if len(r.against) == 1 else \
+        "this repository or those it is audited against"
 
 
 def _never(r: AuditResult) -> str:
@@ -106,7 +109,7 @@ def _never(r: AuditResult) -> str:
 def _against_note(r: AuditResult) -> list[str]:
     out = []
     if r.against_docs:
-        repos = sorted({str(p) for p in r.against_docs.values()})
+        repos = sorted({str(p) for ps in r.against_docs.values() for p in ps})
         shown = ", ".join(repos[:3]) + (", …" if len(repos) > 3 else "")
         out.append(f"{len(r.against_docs)} doc{'s' * (len(r.against_docs) != 1)} resolved against the repository "
                    f"their front matter names (gage-against): {shown}")
@@ -147,7 +150,7 @@ def text(r: AuditResult, unknown: bool = False) -> str:
     commented = [f for f in r.findings if f.kind == "commented-name" and not f.mention.noisy]
     noisy = [f for f in r.findings if f.mention.noisy]
     out = [f"gage audit: {len(r.docs)} docs, {len(r.mentions)} mentions in {r.root}"
-           + (f", resolved against {r.against} too" if r.against else ""),
+           + (f", resolved against {', '.join(map(str, r.against))} too" if r.against else ""),
            *selection_lines(r.selection), *_history_note(r.history_left_out), *_reach_note(r), *_against_note(r),
            *([] if r.structure else [NO_AST_GREP])]
     never_in = _never(r)
@@ -207,10 +210,10 @@ def as_json(r: AuditResult) -> str:
         "history_left_out": r.history_left_out,
         "unread_formats": r.unread_formats,
         "selection": r.selection.as_dict() if r.selection else None,
-        "against": str(r.against) if r.against else None,
+        "against": [str(p) for p in r.against],
         "history_commits": r.reach,
         "structure": r.structure,
-        "against_docs": {d: str(p) for d, p in sorted(r.against_docs.items())},
+        "against_docs": {d: [str(p) for p in ps] for d, ps in sorted(r.against_docs.items())},
         "against_errors": r.against_errors,
         "suspects": None if r.suspects is None else [{
             "doc": s.mention.doc, "line": s.mention.line, "text": s.mention.text,

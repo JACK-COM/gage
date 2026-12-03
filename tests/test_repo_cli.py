@@ -763,7 +763,7 @@ class AgainstTest(TempRepo):
         self.assertEqual({f["commit_repo"] for f in got["findings"] if f["certain"]}, {str(self.app.resolve())})
         self.assertNotIn("kept()", {f["text"] for f in got["findings"]})
         self.assertNotIn("src/app.py", {f["text"] for f in got["findings"]})
-        self.assertEqual(got["against"], str(self.app.resolve()))
+        self.assertEqual(got["against"], [str(self.app.resolve())])
 
     def test_an_issue_cited_beside_a_name_matches_the_other_repositorys_commit(self) -> None:
         self.commit({"notes/why.md": "`gone()` went away in #77.\n"})
@@ -799,10 +799,10 @@ class AgainstTest(TempRepo):
         head = git_out(self.app, "rev-parse", "HEAD")
         drift = {(f["doc"], f["text"]): f["commit"] for f in got["findings"] if f["certain"]}
         self.assertEqual(drift, {("notes/app.md", "gone()"): head})
-        self.assertEqual(got["against_docs"], {"notes/app.md": str(self.app.resolve())})
+        self.assertEqual(got["against_docs"], {"notes/app.md": [str(self.app.resolve())]})
         errors = "\n".join(got["against_errors"])
         for doc, why in (("self.md", "the repository being audited"), ("inner.md", "name its top directory"),
-                         ("none.md", "not inside a git repository")):
+                         ("none.md", "is not a directory")):
             self.assertIn(f"notes/{doc}: gage-against", errors)
             self.assertIn(why, errors)
         out = io.StringIO()
@@ -816,6 +816,47 @@ class AgainstTest(TempRepo):
         git(Path(other.name), "init", "-q", "-b", "main")
         _, both = self.audit("--against", other.name)
         self.assertEqual({(f["doc"], f["text"]) for f in both["findings"] if f["certain"]}, {("notes/app.md", "gone()")})
+
+    def elsewhere(self) -> Path:
+        """A directory outside the audited repository."""
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        return Path(d.name)
+
+    def test_every_against_target_counts_and_a_plain_directory_is_never_dated(self) -> None:
+        """Several --against targets all resolve, none silently dropped; a directory no
+        repository tracks, like an installed package, holds names without history."""
+        installed = self.elsewhere() / "Cellar" / "lib"
+        installed.mkdir(parents=True)
+        (installed / "hooks.py").write_text("def nowhere():\n    pass\n")
+        _, got = self.audit("--against", str(self.app), "--against", str(installed))
+        self.assertEqual(got["against"], [str(self.app.resolve()), str(installed.resolve())])
+        kinds = {f["text"]: f["kind"] for f in got["findings"]}
+        self.assertNotIn("nowhere()", kinds)  # held by the plain directory
+        self.assertEqual(kinds.get("gone()"), "removed-name")  # dated by the repository
+        _, twice = self.audit("--against", str(self.app), "--against", str(self.app))
+        self.assertEqual(twice["against"], [str(self.app.resolve())])
+
+    def test_a_directory_its_repository_ignores_is_plain(self) -> None:
+        """Homebrew's Cellar sits inside a repository that ignores it."""
+        brew = self.elsewhere()
+        (brew / "Cellar" / "pkg").mkdir(parents=True)
+        git(brew, "init", "-q", "-b", "main")
+        (brew / ".gitignore").write_text("/Cellar/\n")
+        commit_all(brew, "brew")
+        (brew / "Cellar" / "pkg" / "x.py").write_text("def nowhere():\n    pass\n")
+        code, got = self.audit("--against", str(brew / "Cellar" / "pkg"))
+        self.assertEqual(code, 0)
+        self.assertNotIn("nowhere()", {f["text"] for f in got["findings"]})
+
+    def test_front_matter_may_name_several_places(self) -> None:
+        installed = self.elsewhere()
+        (installed / "x.py").write_text("def nowhere():\n    pass\n")
+        self.commit({"notes/app.md": f"---\ngage-against:\n  - {self.app}\n  - {installed}\n---\n"
+                                     "Call `gone()` and `nowhere()`.\n"})
+        _, got = self.audit()
+        self.assertEqual(got["against_docs"], {"notes/app.md": [str(self.app.resolve()), str(installed.resolve())]})
+        self.assertEqual({f["text"]: f["kind"] for f in got["findings"]}, {"gone()": "removed-name"})
 
     def test_the_repository_itself_and_a_subdirectory_are_refused(self) -> None:
         self.assertEqual(self.audit("--against", str(self.root))[0], 2)

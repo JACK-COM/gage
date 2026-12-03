@@ -34,9 +34,9 @@ class AuditResult:
     history_left_out: list[str]
     unread_formats: list[str] = field(default_factory=list)  # docs in formats Gage does not read
     selection: where.Selection | None = None  # what `--where` chose, when given
-    against: Path | None = None  # another repository the docs also resolve against
+    against: tuple[Path, ...] = ()  # repositories or plain directories the docs also resolve against
     reach: int | None = None  # commits a shallow clone holds; None when history is whole
-    against_docs: dict[str, Path] = field(default_factory=dict)  # docs whose front matter names their own
+    against_docs: dict[str, tuple[Path, ...]] = field(default_factory=dict)  # docs whose front matter names their own
     against_errors: list[str] = field(default_factory=list)      # front-matter values that name no repository
     structure: bool = True  # ast-grep read the code's structure: names only in comments are not live
     suspects: list[suspects_mod.Suspect] | None = None  # changed and cited, when asked for
@@ -304,44 +304,58 @@ def foreign(root: Path, mentions: list[Mention], removed: dict[str, Change], pac
 AGAINST_KEY = "gage-against"
 
 
-def against_of(root: Path, docs: list[str]) -> tuple[dict[str, Path], list[str]]:
-    """(each doc whose front matter names a repository to resolve against, under
-    AGAINST_KEY, with that repository's root; one line per value naming none). A relative
-    path is read from the doc's directory, and `~` is the user's home."""
-    out: dict[str, Path] = {}
+def against_target(given: Path, root: Path) -> Path:
+    """A place docs may also resolve against: another repository, named by its top
+    directory, or a plain directory no repository tracks, such as an installed package,
+    whose names count as present and are never dated. ValueError says why `given` is
+    neither."""
+    given = given.expanduser().resolve()
+    if not given.is_dir():
+        raise ValueError(f"{given} is not a directory")
+    try:
+        top = repo.find_root(given)
+    except repo.RepoError:
+        return repo.plain_directory(given)
+    if given != top and repo.ignored(top, [given.relative_to(top).as_posix()]):
+        return repo.plain_directory(given)  # Homebrew's Cellar, inside a repository that ignores it
+    if top == root.resolve():
+        raise ValueError(f"{given} is the repository being audited")
+    if given != top:
+        raise ValueError(f"{given} is inside the repository {top}; name its top directory")
+    return top
+
+
+def against_of(root: Path, docs: list[str]) -> tuple[dict[str, tuple[Path, ...]], list[str]]:
+    """(each doc whose front matter names places to resolve against, under AGAINST_KEY;
+    one line per value naming none). A relative path is read from the doc's directory, and
+    `~` is the user's home."""
+    out: dict[str, tuple[Path, ...]] = {}
     errors: list[str] = []
     for doc in docs:
         text = work_text(root, doc)
         values = frontmatter.parse(text).fields.get(AGAINST_KEY) if text is not None else None
-        if values is None:
+        if not values:
             continue
-        if len(values) != 1:
-            errors.append(f"{doc}: {AGAINST_KEY} names {len(values)} repositories; give one")
-            continue
-        path = Path(values[0]).expanduser()
-        given = (path if path.is_absolute() else (root / doc).parent / path).resolve()
-        try:
-            top = repo.find_root(given)
-        except repo.RepoError:
-            errors.append(f"{doc}: {AGAINST_KEY} names {values[0]}, which is not inside a git repository")
-            continue
-        # The rules --against keeps: another repository, named by its top directory.
-        if top == root.resolve():
-            errors.append(f"{doc}: {AGAINST_KEY} names {values[0]}, the repository being audited")
-        elif given != top:
-            errors.append(f"{doc}: {AGAINST_KEY} names {values[0]}, inside {top}; name its top directory")
-        else:
-            out[doc] = top
+        targets: list[Path] = []
+        for value in values:
+            path = Path(value).expanduser()
+            try:
+                targets.append(against_target(path if path.is_absolute() else (root / doc).parent / path, root))
+            except ValueError as e:
+                errors.append(f"{doc}: {AGAINST_KEY} names {value}: {e}")
+        if targets:
+            out[doc] = tuple(dict.fromkeys(targets))
     return out, errors
 
 
 def run(root: Path, sel: scope.Scope, noisy: bool = False,
         planned: Plan | None = None,
-        also: tuple[str, ...] = (), against: Path | None = None, comments: bool = True,
+        also: tuple[str, ...] = (), against: tuple[Path, ...] = (), comments: bool = True,
         suspects: bool = False) -> AuditResult:
     """The audit of `root`'s docs. Names and paths in the nested repositories `also`
     (directories relative to `root`) count as present, and so do those of the repository
-    `against`, whose history dates what it removed: for docs that describe code kept there.
+    and plain directories `against`, a repository's history dating what it removed: for
+    docs that describe code kept there.
     A doc whose front matter names its own repository under AGAINST_KEY resolves against
     that one instead."""
     tracked, docs, left_out, chosen = planned or plan(root, sel)
@@ -355,7 +369,7 @@ def run(root: Path, sel: scope.Scope, noisy: bool = False,
         found += structure.mentions_in(code_texts)
         stale = [params.finding(s) for s in params.stale(code_texts)]
     own, errors = against_of(root, docs)
-    groups: dict[Path | None, list[Mention]] = {}
+    groups: dict[tuple[Path, ...], list[Mention]] = {}
     for m in found:
         groups.setdefault(own.get(m.doc, against), []).append(m)
     findings: list[resolve.Finding] = list(stale)
@@ -363,30 +377,33 @@ def run(root: Path, sel: scope.Scope, noisy: bool = False,
         findings += _resolve(root, tracked, part, also, target)
     flagged = {f.mention for f in findings}
     # Only mentions resolved against this repository: another one's names have no definition here.
-    home = [m for m in found if m not in flagged and own.get(m.doc, against) is None]
+    home = [m for m in found if m not in flagged and not own.get(m.doc, against)]
     suspected = suspects_mod.find(root, home) if suspects else None
     return AuditResult(root, docs, found, findings, unreadable, skipped, left_out, scope.unread(tracked, sel),
                        chosen, against, repo.history_reach(root), own, errors, structure.available(), suspected)
 
 
 def _resolve(root: Path, tracked: list[str], found: list[Mention], also: tuple[str, ...],
-             against: Path | None) -> list[resolve.Finding]:
+             against: tuple[Path, ...]) -> list[resolve.Finding]:
     """Findings for `found`, resolved against `root`, the nested repositories `also`, and
-    the repository `against` when given."""
+    each place in `against`."""
     subs = nested(root, also)
     there: list[str] = []
-    if against is not None:
-        there = repo.tracked(against)
-        configure(against, there, None, quiet=True)
-        subs += (Nested(against, tuple(CODE_ONLY), tuple(OWN_CODE), outside=True),)
+    theirs: dict[Path, list[str]] = {}
+    for target in against:
+        theirs[target] = repo.tracked(target)
+        there += theirs[target]
+        configure(target, theirs[target], None, quiet=True)
+        subs += (Nested(target, tuple(CODE_ONLY), tuple(OWN_CODE), outside=True),)
     if subs or _CONFIGURED[0] != root:
         # The scope's Sphinx and Locket rules are global: another repository's plan may have set them.
         configure(root, tracked, None, quiet=True)
     # A doc path into a nested repository (`api/app/main.py`) resolves against its files.
     reach = tracked + [d + t for d in also for t in repo.tracked(root / d)] + there
     findings = cites_its_change([root, *(n.root for n in subs)], resolve.resolve(found, gather(root, reach, found, also=subs)))
-    if against is not None:
-        findings += shadowed(found, tracked, there, against)
+    for target, files in theirs.items():
+        if not repo.is_plain(target):
+            findings += shadowed(found, tracked, files, target)
     return findings
 
 

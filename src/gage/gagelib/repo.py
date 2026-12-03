@@ -53,7 +53,26 @@ def clean_env(root: Path | None = None) -> dict[str, str]:
     return env
 
 
+# Plain directories the docs are resolved against: code with no repository, such as an
+# installed package. git searches them with `grep --no-index`; they have no history, so
+# nothing in them is ever dated.
+_PLAIN: set[Path] = set()
+
+
+def plain_directory(path: Path) -> Path:
+    """Register `path`, a directory outside any repository, so searches run on its files."""
+    path = path.resolve()
+    _PLAIN.add(path)
+    return path
+
+
+def is_plain(root: Path) -> bool:
+    return root.resolve() in _PLAIN
+
+
 def _cmd(root: Path | None, args: tuple[str, ...]) -> list[str]:
+    if root is not None and args[:1] == ("grep",) and root.resolve() in _PLAIN:
+        args = ("grep", "--no-index", *args[1:])
     return ["git", "-c", "core.quotePath=false", *(["-C", str(root)] if root else []), *args]
 
 
@@ -192,7 +211,12 @@ def links(root: Path, rev: str) -> set[str]:
 
 def tracked(root: Path, rev: str | None = WORKTREE) -> list[str]:
     """Every tracked path at `rev`, repository-relative with forward slashes. Untracked
-    and ignored files are not part of the record, so they are never read."""
+    and ignored files are not part of the record, so they are never read. A plain directory
+    lists every file under it outside hidden directories."""
+    if root.resolve() in _PLAIN:
+        top = root.resolve()
+        return sorted(p.relative_to(top).as_posix() for p in top.rglob("*")
+                      if p.is_file() and not any(part.startswith(".") for part in p.relative_to(top).parts))
     if rev is None or rev == INDEX:
         out = _git(root, "ls-files", "-z")
     else:
@@ -395,7 +419,9 @@ def added_lines(root: Path, base: str, head: str | None, globs: Iterable[str]) -
 
 def _history_start(root: Path, rev: str | None) -> list[str] | None:
     """The `git log` start for history up to `rev`, or None when there is no history yet
-    (a repository before its first commit), where nothing was ever removed."""
+    (a repository before its first commit, or a plain directory), where nothing was ever removed."""
+    if root.resolve() in _PLAIN:
+        return None
     if rev is not None and rev != INDEX:
         return [rev]
     has_head = _git(root, "rev-parse", "--verify", "--quiet", "HEAD", ok=(0, 1)).strip()

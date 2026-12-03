@@ -47,14 +47,13 @@ def _selector(a: argparse.Namespace, root: Path) -> scope.Scope:
 def cmd_audit(a: argparse.Namespace) -> int:
     root = find_root(Path(a.root or ".").resolve())
     sel = _selector(a, root)
-    against = None
-    if a.against:
-        given = Path(a.against).expanduser().resolve()
-        against = find_root(given)
-        if against == root:
-            raise UsageError(f"--against names {against}, the repository being audited")
-        if given != against:
-            raise UsageError(f"--against takes a repository's top directory; {given} is inside {against}")
+    targets: list[Path] = []
+    for given in a.against:
+        try:
+            targets.append(audit.against_target(Path(given), root))
+        except ValueError as e:
+            raise UsageError(f"--against {given}: {e}") from e
+    against = tuple(dict.fromkeys(targets))
     nested = repo.ignored_repositories(root)
     inner = scope.Scope((), sel.only, sel.exclude, history=sel.history, where=sel.where)
     also = tuple(nested) if a.nested else ()
@@ -70,7 +69,7 @@ def cmd_audit(a: argparse.Namespace) -> int:
         judge_selection(root, sel, planned.tracked, chosen, a.allow_empty)
     if a.plan:
         print(f"gage audit would read {len(docs)} docs under {root}"
-              + (f", resolved against {against} too" if against else ""))
+              + (f", resolved against {', '.join(map(str, against))} too" if against else ""))
         if chosen:
             print("\n".join(report.selection_lines(chosen) + [f"  {d}" for d in docs]))
         return 0
@@ -352,10 +351,13 @@ def parser() -> argparse.ArgumentParser:
     )
     a.add_argument(
         "--against",
-        metavar="REPO",
+        metavar="DIR",
+        action="append",
+        default=[],
         help="also resolve the docs' names and paths against another repository's code and "
-        "history, for docs that describe code kept there (notes on a project, a memory store); "
-        "a path both repositories hold reads as this one's, and --only and --exclude apply here only",
+        "history, or a plain directory's files (an installed package, never dated), for docs "
+        "that describe code kept there; repeat for several; a path both hold reads as this "
+        "repository's, and --only and --exclude apply here only",
     )
     a.add_argument(
         "--fail-on-drift", action="store_true", help="exit 1 when any drift is found"
