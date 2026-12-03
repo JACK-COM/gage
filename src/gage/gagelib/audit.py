@@ -33,6 +33,7 @@ class AuditResult:
     history_left_out: list[str]
     unread_formats: list[str] = field(default_factory=list)  # docs in formats Gage does not read
     selection: where.Selection | None = None  # what `--where` chose, when given
+    against: Path | None = None  # another repository the docs also resolve against
 
 
 class Plan(NamedTuple):
@@ -143,7 +144,9 @@ def gather(root: Path, tracked: list[str], found: list[mentions_mod.Mention],
     removed = repo.removals(root, resolve.words(subject) - present, exclude=OWN_CODE, rev=rev)
     for n in also:  # the commit is the nested repository's own
         removed |= repo.removals(n.root, resolve.words(subject) - present - set(removed), exclude=n.own_code)
-    history = repo.path_changes(root, rev) if resolve.dead_paths(subject, tracked, in_code) else []
+    history = []
+    if resolve.dead_paths(subject, tracked, in_code):
+        history = repo.path_changes(root, rev) + [c for n in also if n.outside for c in repo.path_changes(n.root)]
     # Names the code lacks, removed or never seen, may still be built at runtime from parts.
     never = resolve.words(subject) - present - set(removed)
     dead = [resolve.bare_path(m) for m in resolve.dead_paths(found, tracked, in_code)]
@@ -177,10 +180,13 @@ def built(root: Path, names: set[str], rev: str | None, never: frozenset[str] = 
 
 @dataclass(frozen=True)
 class Nested:
-    """A repository nested in the audited one, with the globs its own Sphinx setup gives."""
+    """A repository nested in the audited one, or one the docs are audited against, with the
+    globs its own Sphinx setup gives. Docs cite an `outside` repository's paths as its own
+    (`src/app.py`), so its path history dates them; a nested one's paths carry its directory."""
     root: Path
     code_only: tuple[str, ...]
     own_code: tuple[str, ...]
+    outside: bool = False
 
 
 def nested(root: Path, dirs: tuple[str, ...]) -> tuple[Nested, ...]:
@@ -242,19 +248,25 @@ def foreign(root: Path, mentions: list[Mention], removed: dict[str, Change], pac
 
 def run(root: Path, sel: scope.Scope, noisy: bool = False,
         planned: Plan | None = None,
-        also: tuple[str, ...] = ()) -> AuditResult:
+        also: tuple[str, ...] = (), against: Path | None = None) -> AuditResult:
     """The audit of `root`'s docs. Names and paths in the nested repositories `also`
-    (directories relative to `root`) count as present."""
+    (directories relative to `root`) count as present, and so do those of the repository
+    `against`, whose history dates what it removed: for docs that describe code kept there."""
     tracked, docs, left_out, chosen = planned or plan(root, sel)
     subs = nested(root, also)
+    if against is not None:
+        there = repo.tracked(against)
+        configure(against, there, None, quiet=True)
+        subs += (Nested(against, tuple(CODE_ONLY), tuple(OWN_CODE), outside=True),)
     if subs or _CONFIGURED[0] != root:
         # The scope's Sphinx and Locket rules are global: another repository's plan may have set them.
         configure(root, tracked, None, quiet=True)
     found, unreadable, skipped = read_docs(root, docs, noisy)
     # A doc path into a nested repository (`api/app/main.py`) resolves against its files.
-    reach = tracked + [d + t for d in also for t in repo.tracked(root / d)]
+    reach = tracked + [d + t for d in also for t in repo.tracked(root / d)] + (there if against else [])
     findings = resolve.resolve(found, gather(root, reach, found, also=subs))
-    return AuditResult(root, docs, found, findings, unreadable, skipped, left_out, scope.unread(tracked, sel), chosen)
+    return AuditResult(root, docs, found, findings, unreadable, skipped, left_out, scope.unread(tracked, sel),
+                       chosen, against)
 
 
 def nest(outer: AuditResult, inner: AuditResult, prefix: str) -> AuditResult:

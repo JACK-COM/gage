@@ -46,6 +46,11 @@ def _selector(a: argparse.Namespace, root: Path) -> scope.Scope:
 def cmd_audit(a: argparse.Namespace) -> int:
     root = find_root(Path(a.root or ".").resolve())
     sel = _selector(a, root)
+    against = None
+    if a.against:
+        against = find_root(Path(a.against).expanduser().resolve())
+        if against == root:
+            raise UsageError(f"--against names {against}, the repository being audited")
     nested = repo.ignored_repositories(root)
     inner = scope.Scope((), sel.only, sel.exclude, history=sel.history, where=sel.where)
     also = tuple(nested) if a.nested else ()
@@ -80,7 +85,7 @@ def cmd_audit(a: argparse.Namespace) -> int:
         print(f"gage: .gitignore leaves out {len(nested)} nested repositor{'y' if len(nested) == 1 else 'ies'} "
               f"({shown}); names only they hold read as drift or never seen. --nested reads them too.",
               file=sys.stderr)
-    result = audit.run(root, sel, noisy=a.noisy, planned=planned, also=also)
+    result = audit.run(root, sel, noisy=a.noisy, planned=planned, also=also, against=against)
     for d, p in inner_plans.items():
         result = audit.nest(result, audit.run(root / d, inner, noisy=a.noisy, planned=p), d)
     if chosen:
@@ -314,6 +319,12 @@ def parser() -> argparse.ArgumentParser:
         help="also audit repositories nested in this one that .gitignore leaves out, and read "
         "their tracked code and history for this repository's docs; --only and --exclude apply "
         "inside each",
+    )
+    a.add_argument(
+        "--against",
+        metavar="REPO",
+        help="also resolve the docs' names and paths against another repository's code and "
+        "history, for docs that describe code kept there (notes on a project, a memory store)",
     )
     a.add_argument(
         "--fail-on-drift", action="store_true", help="exit 1 when any drift is found"

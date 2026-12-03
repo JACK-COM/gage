@@ -588,6 +588,47 @@ class WhereCheckTest(TempRepo):
         self.assertEqual(self.flagged("--where", "category=helpers"), (1, {"docs/help.md"}))
 
 
+class AgainstTest(TempRepo):
+    """`--against REPO` resolves the docs' names and paths against another repository's code
+    and history, for notes kept apart from the code they describe."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.commit({"notes/app.md": "Call `kept()` and `gone()` in `src/app.py`; `src/old.py` once held `gone()`.\n"})
+        other = tempfile.TemporaryDirectory()
+        self.addCleanup(other.cleanup)
+        self.app = Path(other.name)
+        git(self.app, "init", "-q", "-b", "main")
+        (self.app / "src").mkdir()
+        (self.app / "src/app.py").write_text("def kept():\n    pass\n\ndef gone():\n    pass\n")
+        (self.app / "src/old.py").write_text("x = 1\n")
+        commit_all(self.app, "one")
+        (self.app / "src/app.py").write_text("def kept():\n    pass\n")
+        git(self.app, "rm", "-q", "src/old.py")
+        commit_all(self.app, "two")
+
+    def audit(self, *extra: str) -> tuple[int, dict]:
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            code = cli.main(["audit", "notes", "--json", "--root", str(self.root), *extra])
+        return code, json.loads(out.getvalue() or "{}")
+
+    def test_names_and_paths_resolve_against_the_other_repository(self) -> None:
+        _, alone = self.audit()
+        self.assertEqual({f["text"] for f in alone["findings"] if f["certain"]}, set())
+        _, got = self.audit("--against", str(self.app))
+        drift = {f["text"]: f["commit"] for f in got["findings"] if f["certain"]}
+        head = git_out(self.app, "rev-parse", "HEAD")
+        self.assertEqual(drift, {"gone()": head, "src/old.py": head})
+        self.assertNotIn("kept()", {f["text"] for f in got["findings"]})
+        self.assertNotIn("src/app.py", {f["text"] for f in got["findings"]})
+        self.assertEqual(got["against"], str(self.app.resolve()))
+
+    def test_the_repository_itself_is_refused(self) -> None:
+        self.assertEqual(self.audit("--against", str(self.root))[0], 2)
+        self.assertEqual(self.audit("--against", str(Path(self.tmp.name) / "nowhere"))[0], 2)
+
+
 class ScopeWriteTest(TempRepo):
     def setUp(self) -> None:
         super().setUp()

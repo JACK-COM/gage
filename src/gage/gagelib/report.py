@@ -84,7 +84,8 @@ def text(r: AuditResult, unknown: bool = False) -> str:
     own = [f for f in r.findings if f.kind in ("unknown-own", "unknown-in-tree") and not f.mention.noisy]
     assembled = [f for f in r.findings if f.kind == "unknown-built" and not f.mention.noisy]
     noisy = [f for f in r.findings if f.mention.noisy]
-    out = [f"gage audit: {len(r.docs)} docs, {len(r.mentions)} mentions in {r.root}",
+    out = [f"gage audit: {len(r.docs)} docs, {len(r.mentions)} mentions in {r.root}"
+           + (f", resolved against {r.against} too" if r.against else ""),
            *selection_lines(r.selection), *_history_note(r.history_left_out)]
     out += _section("Drifted: the code had it, the docs still say it", drift)
     out += _section("Possibly built at runtime: check by hand", generated)
@@ -129,6 +130,7 @@ def as_json(r: AuditResult) -> str:
         "history_left_out": r.history_left_out,
         "unread_formats": r.unread_formats,
         "selection": r.selection.as_dict() if r.selection else None,
+        "against": str(r.against) if r.against else None,
     }, indent=2)
 
 
