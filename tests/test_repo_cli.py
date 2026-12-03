@@ -23,6 +23,12 @@ def git(root: Path, *args: str) -> None:
     fixture._git(root, *args)
 
 
+def commit_all(root: Path, msg: str) -> None:
+    """Commit everything in a nested repository a test builds, outside any hook's index."""
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", msg)
+
+
 def git_out(root: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
                           env=repo.clean_env(root), check=True).stdout.strip()
@@ -645,9 +651,9 @@ class RuntimeBuiltTest(TempRepo):
 
     def test_a_gitignored_nested_repository_is_named(self) -> None:
         self.commit({".gitignore": "/api/\n", "docs/a.md": "ok\n"}, "one")
-        subprocess.run(["git", "init", "-q", str(self.root / "api")], check=True)
+        git(self.root, "init", "-q", str(self.root / "api"))
         (self.root / ".gitignore").write_text("/api/\n/ws/\n")
-        subprocess.run(["git", "init", "-q", str(self.root / "ws" / "proj")], check=True)
+        git(self.root, "init", "-q", str(self.root / "ws" / "proj"))
         err = io.StringIO()
         with redirect_stdout(io.StringIO()), redirect_stderr(err):
             cli.main(["audit", "--all", "--root", str(self.root)])
@@ -655,28 +661,24 @@ class RuntimeBuiltTest(TempRepo):
         # Dependency trees, checkouts with a `.git` file, and repositories more than two levels
         # below an ignored directory are not projects of the workspace.
         (self.root / ".gitignore").write_text("/api/\n/ws/\n/node_modules/\n/wt/\n/deep/\n")
-        subprocess.run(["git", "init", "-q", str(self.root / "node_modules" / "pkg")], check=True)
+        git(self.root, "init", "-q", str(self.root / "node_modules" / "pkg"))
         (self.root / "wt").mkdir()
         (self.root / "wt" / ".git").write_text("gitdir: /elsewhere\n")  # a linked worktree
-        subprocess.run(["git", "init", "-q", str(self.root / "deep" / "a" / "b" / "c")], check=True)
-        subprocess.run(["git", "init", "-q", str(self.root / "deep" / "a" / "proj")], check=True)
+        git(self.root, "init", "-q", str(self.root / "deep" / "a" / "b" / "c"))
+        git(self.root, "init", "-q", str(self.root / "deep" / "a" / "proj"))
         self.assertEqual(repo.ignored_repositories(self.root), ["api/", "deep/a/proj/", "ws/proj/"])
 
     def test_nested_reads_nested_code_and_docs(self) -> None:
         self.commit({".gitignore": "/api/\n", "app.py": "def held():\n    pass\n", "docs/a.md": "ok\n"}, "one")
         self.commit({"app.py": "x = 1\n", "docs/a.md": "Call `held()` in `api/svc.py`.\n"}, "two")
         api = self.root / "api"
-        subprocess.run(["git", "init", "-q", str(api)], check=True)
+        git(self.root, "init", "-q", str(api))
         (api / "svc.py").write_text("def held():\n    pass\n\ndef gone():\n    pass\n")
         (api / "README.md").write_text("ok\n")
-        for args in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
-                                     "commit", "-qm", "one"]):
-            subprocess.run(["git", "-C", str(api), *args], check=True)
+        commit_all(api, "one")
         (api / "svc.py").write_text("def held():\n    pass\n")
         (api / "README.md").write_text("Call `gone()`.\n")
-        for args in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
-                                     "commit", "-qm", "two"]):
-            subprocess.run(["git", "-C", str(api), *args], check=True)
+        commit_all(api, "two")
 
         def drifted(*extra: str) -> set[tuple[str, str]]:
             out = io.StringIO()
@@ -702,19 +704,16 @@ class RuntimeBuiltTest(TempRepo):
         # for the nested audit and for a root doc naming what the nested repository removed.
         self.commit({".gitignore": "/api/\n", "docs/a.md": "See `gone()`.\n"}, "one")
         api = self.root / "api"
-        subprocess.run(["git", "init", "-q", str(api)], check=True)
-        git = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+        git(self.root, "init", "-q", str(api))
         (api / "svc.py").write_text("def gone():\n    pass\n")
         (api / "docs").mkdir()
         (api / "docs" / "conf.py").write_text('source_suffix = {".txt": "restructuredtext"}\n')
         (api / "docs" / "notes.txt").write_text("Old\n===\n")
-        for args in (["add", "-A"], [*git, "commit", "-qm", "one"]):
-            subprocess.run(["git", "-C", str(api), *args], check=True)
+        commit_all(api, "one")
         (api / "svc.py").write_text("x = 1\n")
         (api / "docs" / "notes.txt").write_text("Old\n===\n\nCall ``gone()``.\n")
         (api / "README.md").write_text("Call `gone()`.\n")
-        for args in (["add", "-A"], [*git, "commit", "-qm", "two"]):
-            subprocess.run(["git", "-C", str(api), *args], check=True)
+        commit_all(api, "two")
         out = io.StringIO()
         with redirect_stdout(out), redirect_stderr(io.StringIO()):
             cli.main(["audit", "--all", "--json", "--nested", "--root", str(self.root)])
