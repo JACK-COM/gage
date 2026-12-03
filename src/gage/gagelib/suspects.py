@@ -147,7 +147,7 @@ def _blame_times(root: Path, path: str, ranges: Iterable[tuple[int, int]]) -> di
     line = 0
     for row in raw.split("\n"):
         head = row.split(" ")
-        if len(head) >= 3 and len(head[0]) == 40 and all(c in "0123456789abcdef" for c in head[0]):
+        if len(head) >= 3 and len(head[0]) in (40, 64) and all(c in "0123456789abcdef" for c in head[0]):  # SHA-1 or SHA-256
             sha, line = head[0], int(head[2])
         elif row.startswith("committer-time "):
             times[sha] = int(row.split(" ", 1)[1])

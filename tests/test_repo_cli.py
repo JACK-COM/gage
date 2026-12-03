@@ -17,7 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "gage"))
 
-from gagelib import attrfile, cli, cliutil, fixture, locketroles, repo, resolve, scope, scopecmd, structure  # noqa: E402
+from gagelib import attrfile, cli, cliutil, fixture, locketroles, repo, resolve, scope, scopecmd, structure, suspects  # noqa: E402
 
 
 def git(root: Path, *args: str) -> None:
@@ -1729,6 +1729,41 @@ class SuspectTest(TempRepo):
         with redirect_stdout(out), redirect_stderr(io.StringIO()):
             cli.main(["audit", "--all", "--json", "--root", str(self.root)])
         self.assertIsNone(json.loads(out.getvalue())["suspects"])
+
+
+
+class Sha256Test(TempRepo):
+    """A SHA-256 repository reads as a SHA-1 one does: drift dates to its 64-digit commit,
+    and check blocks the change that took the name away."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        try:
+            git(self.root, "init", "-q", "-b", "main", "--object-format=sha256")
+        except subprocess.CalledProcessError:
+            self.skipTest("this git cannot make a SHA-256 repository")
+
+    def test_drift_dates_and_check_blocks(self) -> None:
+        self.commit({"lib.py": "def gone_fn():\n    pass\n", "README.md": "Call `gone_fn`.\n"})
+        self.commit({"lib.py": "x = 1\n"}, "drop gone_fn")
+        sha = git_out(self.root, "rev-parse", "HEAD")
+        self.assertEqual(len(sha), 64)
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            cli.main(["audit", "--all", "--json", "--root", str(self.root)])
+        self.assertEqual([(f["text"], f["commit"]) for f in json.loads(out.getvalue())["findings"]], [("gone_fn", sha)])
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            code = cli.main(["check", "HEAD~1..HEAD", "--json", "--root", str(self.root)])
+        self.assertEqual(code, 1)
+
+    @unittest.skipUnless(shutil.which("ast-grep"), "ast-grep is not on PATH")
+    def test_suspects_read_sha256_blame(self) -> None:
+        self.commit({"lib.py": "def kept_fn(a):\n    pass\n", "README.md": "Call `kept_fn()`.\n"})
+        blamed = suspects._blame_times(self.root, "lib.py", [(1, 1)])
+        self.assertEqual(len(blamed[1][0]), 64)
 
 
 if __name__ == "__main__":
