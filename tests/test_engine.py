@@ -126,6 +126,26 @@ class RemovalSectionTest(unittest.TestCase):
         noted = {m.text for m in mentions.extract("a.md", text) if m.noted}
         self.assertEqual(noted, {"b_two", "c_three", "e_five", "g_seven"})
 
+    def test_a_wrapped_note_is_read_across_its_lines(self) -> None:
+        text = ("This release removes the\n`old_opt` option, and adds `new_opt`.\nSee the\n"
+                "guide. `kept_x` stays.\n\n`next_y` follows.\n")
+        self.assertEqual({m.text for m in mentions.extract("a.md", text) if m.noted}, {"old_opt", "new_opt"})
+
+    def test_a_list_item_starts_a_new_note(self) -> None:
+        text = "- Removed\n  `wrapped_a`\n- Added `b_two`\n1. Replaced the\n2. `c_three` stays\n"
+        self.assertEqual({m.text for m in mentions.extract("a.md", text) if m.noted}, {"wrapped_a"})
+
+    def test_a_name_noted_under_a_heading_stays_noted_where_its_section_repeats_it(self) -> None:
+        text = ("## `old_api`\n\n`old_api` is removed in 2.0.\n\nMigrate from `old_api` by hand; `other_b` too.\n\n"
+                "## Next\n\n`old_api` again.\n")
+        found = [(m.text, m.noted) for m in mentions.extract("a.md", text)]
+        self.assertEqual(found, [("old_api", False), ("old_api", True), ("old_api", True), ("other_b", False),
+                                 ("old_api", False)])
+
+    def test_a_note_in_a_later_paragraph_never_reaches_back(self) -> None:
+        text = "## Guide\n\nCall `x_one`.\n\n`x_one` is removed.\n\nThen `x_one` again.\n"
+        self.assertEqual([m.noted for m in mentions.extract("a.md", text)], [False, True, False])
+
     def test_fenced_heading_starts_no_section(self) -> None:
         text = "```\n# Removed\n```\n`a_one`\n"
         self.assertEqual([m.noted for m in mentions.extract("a.md", text)], [False])

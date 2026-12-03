@@ -67,6 +67,9 @@ SUCCESSOR = re.compile(r"\bin favou?r of\b|\breplaced (?:by|with)\b|\bto\b|\buse
 HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]")
 # Clauses end at ; ! ? | and at a full stop that is not inside a version number (2.0).
 CLAUSE = re.compile(r"(?:[^;.!?|]|(?<=\d)\.(?=\d))+")
+# A list item starts a new paragraph for removal notes: "- Removed `a`" never notes the next
+# item. `#.` is reStructuredText's auto-numbered item.
+ITEM = re.compile(r"^\s*(?:[-*+]|#\.|\d+[.)])\s")
 LINKS = re.compile(r"\]\([^()]*\)|https?://\S+")  # `[^()]` keeps a run of unclosed `](` linear
 # Prose tokens worth judging under --noisy: dotted, snake_case or camelCase only.
 # A definition in a doc's own example (`def dictfetchall(cursor):`, `class MultiEmailField`,
@@ -180,12 +183,43 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
     fence: tuple[str, int] | None = None
     local: set[str] = set()  # names the doc's own examples define
     section: int | None = None  # the level of the removal heading whose section this is
+    # A removal note can wrap ("removes the\n`foo` option"), so notes are read a paragraph at
+    # a time: its lines joined, with a list item or heading starting a new one. A name noted in
+    # the first paragraph under a heading stays noted where its section repeats it.
+    para: list[str] = []
+    marks: list[tuple[int, int, int]] = []  # (index in `out`, line in `para`, column)
+    para_note = False
+    repeated: set[str] = set()   # names noted in this heading's first paragraph
+    first = False                # the next paragraph is the first under a heading
+
+    def flush() -> None:
+        nonlocal para_note, first
+        if not para:
+            return
+        joined = "\n".join(para)
+        ranges = _noted(joined, para_note) if para_note or REMOVAL.search(_prose(joined)) else []
+        starts = [0]
+        for line in para[:-1]:
+            starts.append(starts[-1] + len(line) + 1)
+        noted_here = set()
+        for i, li, col in marks:
+            at = starts[li] + col
+            if any(a <= at < b for a, b in ranges) or out[i].text in repeated:
+                out[i] = replace(out[i], noted=True)
+                noted_here.add(out[i].text)
+        if first:
+            repeated.update(noted_here)
+            first = False
+        para.clear()
+        marks.clear()
+
     for n, line in enumerate(text.split("\n"), 1):
         m = FENCE.match(line)
         if m:
             marker, info = m.group(1), m.group(2)
             if fence is None:
                 if not (marker[0] == "`" and "`" in info):
+                    flush()
                     fence = (marker[0], len(marker))
                     continue
             elif marker[0] == fence[0] and len(marker) >= fence[1] and not info.strip():
@@ -195,25 +229,34 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
             local |= defined(line)
             continue
         heading = HEADING.match(line)
+        if heading or not line.strip() or ITEM.match(line):
+            flush()
         if heading:
             level = len(heading.group(1))
             if section is not None and level <= section:
                 section = None
             if section is None and REMOVAL.search(_prose(line)):
                 section = level
-        in_note = section is not None and not heading
-        noted = _noted(line, in_note) if in_note or REMOVAL.search(line) else []
+            repeated.clear()
+        if line.strip():
+            if not para:
+                para_note = section is not None and not heading
+            para.append(line)
         autodoc = AUTODOC.match(line)
         if autodoc and classify(autodoc.group(1)):
             out.append(Mention(doc, n, autodoc.group(1), "name"))
         for span in SPAN.finditer(line):
             kind = classify(span.group(2))
             if kind:
-                out.append(Mention(doc, n, LINE_SUFFIX.sub("", span.group(2).strip()), kind,
-                                   noted=any(a <= span.start() < b for a, b in noted)))
+                marks.append((len(out), len(para) - 1, span.start()))
+                out.append(Mention(doc, n, LINE_SUFFIX.sub("", span.group(2).strip()), kind))
         if noisy:
             prose = SPAN.sub(" ", LINKS.sub(" ", line))
             for tok in NOISY.finditer(prose):
                 if code_shaped(tok.group(0)):
                     out.append(Mention(doc, n, tok.group(0), "name", noisy=True))
+        if heading:
+            flush()
+            first = True
+    flush()
     return doc_local(out, local)

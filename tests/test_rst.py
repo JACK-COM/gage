@@ -55,6 +55,12 @@ class ExtractTest(unittest.TestCase):
         got = {t: noted for _, t, _, noted in read("``old_call`` was removed in favor of ``new_call``.\n")}
         self.assertEqual(got, {"old_call": True, "new_call": False})
 
+    def test_a_wrapped_note_is_read_across_its_lines_and_stops_at_an_item(self) -> None:
+        text = ("This release removes the\n``old_opt`` option.\n\n``kept_x`` stays.\n\n"
+                "- Removed\n  ``wrapped_a``\n- Added ``b_two``\n")
+        got = {t: noted for _, t, _, noted in read(text)}
+        self.assertEqual(got, {"old_opt": True, "kept_x": False, "wrapped_a": True, "b_two": False})
+
     def test_a_present_tense_cue_needs_an_object_across_blanked_literals(self) -> None:
         # A blanked literal keeps a marker, so `removes ``old_y``` still has an object.
         got = {t: noted for _, t, _, noted in read("``flush_x()`` removes stale entries.\n\nThis removes ``old_y``.\n")}

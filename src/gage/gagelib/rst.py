@@ -13,8 +13,9 @@ removal note, as is a section whose title holds a removal word."""
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 
-from .mentions import CLAUSE, REMOVAL, SUCCESSOR, Mention, classify, defined, doc_local, span_blank
+from .mentions import CLAUSE, ITEM, REMOVAL, SUCCESSOR, Mention, classify, defined, doc_local, span_blank
 
 DIRECTIVE = re.compile(r"^(\s*)\.\.\s+(?:([\w-]+):)?([\w-]+)::(.*)$")
 OBJECTS = frozenset(["class", "function", "method", "attribute", "exception", "data", "decorator", "property",
@@ -109,6 +110,24 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
     levels: list[str] = []            # adornment characters, in order of first use
     section: int | None = None        # a removal section's level
     local: set[str] = set()           # names the doc's own examples define
+    # A removal note can wrap, so notes are read a paragraph at a time: consecutive prose
+    # lines joined, a list item or a directive starting a new one.
+    para: list[str] = []
+    marks: list[tuple[int, int, int]] = []  # (index in `out`, line in `para`, column)
+    last = 0                                # the line `para` last took
+
+    def flush() -> None:
+        if para:
+            ranges = _noted("\n".join(para))
+            starts = [0]
+            for ln in para[:-1]:
+                starts.append(starts[-1] + len(ln) + 1)
+            for i, li, at in marks:
+                if any(a <= starts[li] + at < b for a, b in ranges):
+                    out[i] = replace(out[i], noted=True)
+        para.clear()
+        marks.clear()
+
     for n, line in enumerate(lines, 1):
         stripped = line.strip()
         ind = _indent(line)
@@ -203,12 +222,16 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
                 if classify(m.group(1)):
                     found.append((m.start(), m.group(1), True))
         prose = INTERPRETED.sub(_blank, work)
-        ranges = _noted(prose)
+        if n != last + 1 or directive or ITEM.match(line):
+            flush()
+        para.append(prose)
+        last = n
         for at, span, loud in found:
             kind = classify(span)
             if kind:
-                out.append(Mention(doc, n, span, kind, noisy=loud,
-                                   noted=in_note or any(a <= at < b for a, b in ranges)))
+                marks.append((len(out), len(para) - 1, at))
+                out.append(Mention(doc, n, span, kind, noisy=loud, noted=in_note))
         if not directive and stripped.endswith("::"):
             literal_after = ind  # a paragraph ending `::`; a directive line ends so too
+    flush()
     return doc_local(out, local)
