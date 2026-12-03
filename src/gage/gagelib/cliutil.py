@@ -1,10 +1,12 @@
-"""What every `gage` command shares: the usage error, reading paths against the root, and
-asking a person at the terminal."""
+"""What every `gage` command shares: the usage error, reading paths against the root,
+reading `--where`, and asking a person at the terminal."""
 from __future__ import annotations
 
 import argparse
 import sys
 from pathlib import Path
+
+from . import audit, scope, where
 
 
 class UsageError(RuntimeError):
@@ -32,3 +34,24 @@ def confirm(prompt: str) -> bool:
         return sys.stdin.readline().strip().lower() in ("y", "yes")
     except (EOFError, OSError):
         return False
+
+
+def where_terms(a: argparse.Namespace) -> where.Terms:
+    try:
+        return where.terms(getattr(a, "where", []))
+    except where.WhereError as e:
+        raise UsageError(str(e)) from e
+
+
+def judge_selection(root: Path, sel: scope.Scope, planned: audit.Plan, chosen: where.Selection,
+                    allow_empty: bool) -> None:
+    """Refuse a `--where` that selects nothing and leaves nothing in doubt, saying why;
+    `--allow-empty` turns the refusal into a notice."""
+    if chosen.docs or chosen.doubt:
+        return
+    hits = audit.left_out_matches(root, planned.tracked, sel, planned.docs + chosen.no_format,
+                                  lambda d: audit.work_text(root, d))
+    why = where.why_empty(chosen, hits)
+    if not allow_empty:
+        raise UsageError(f"{why}; --allow-empty passes an empty selection")
+    print(f"gage: nothing selected, and --allow-empty passes it: {why}", file=sys.stderr)

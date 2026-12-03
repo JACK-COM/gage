@@ -4,11 +4,13 @@ and reuse the rest."""
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import NamedTuple
 
 from . import mentions as mentions_mod
-from . import locketroles, repo, resolve, scope, sphinx
+from . import locketroles, repo, resolve, scope, sphinx, where
 from .mentions import Mention
 from .model import Change, Facts
 
@@ -29,6 +31,15 @@ class AuditResult:
     skipped: list[str]
     history_left_out: list[str]
     unread_formats: list[str] = field(default_factory=list)  # docs in formats Gage does not read
+    selection: where.Selection | None = None  # what `--where` chose, when given
+
+
+class Plan(NamedTuple):
+    """What a run would read, before it reads anything."""
+    tracked: list[str]
+    docs: list[str]                       # in scope, narrowed by `--where` when given
+    left_out: list[str]                   # history docs left out
+    selection: where.Selection | None     # what `--where` chose, when given
 
 
 def select(root: Path, tracked: list[str], sel: scope.Scope,
@@ -38,12 +49,40 @@ def select(root: Path, tracked: list[str], sel: scope.Scope,
     return scope.select(tracked, sel, attrs)
 
 
-def plan(root: Path, sel: scope.Scope) -> tuple[list[str], list[str], list[str]]:
-    """(tracked files, docs in scope, history docs left out): what a run would read,
-    before it reads anything."""
+def plan(root: Path, sel: scope.Scope, quiet: bool = False) -> Plan:
     tracked = repo.tracked(root)
-    configure(root, tracked, None)
-    return (tracked, *select(root, tracked, sel))
+    configure(root, tracked, None, quiet=quiet)
+    docs, left_out = select(root, tracked, sel)
+    if not sel.where:
+        return Plan(tracked, docs, left_out, None)
+    chosen = where.narrow(docs, lambda d: work_text(root, d), sel.where)
+    return Plan(tracked, chosen.docs, left_out, chosen)
+
+
+def work_text(root: Path, doc: str) -> str | None:
+    """A doc's text in the work tree, or None for a symlink or text that is not UTF-8."""
+    path = root / doc
+    if path.is_symlink():
+        return None
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def left_out_matches(root: Path, tracked: list[str], sel: scope.Scope, chosen: list[str],
+                     read: Callable[[str], str | None], rev: str | None = repo.WORKTREE) -> dict[str, int]:
+    """Docs outside `chosen` that `--where` would select, counted by the rule that left each
+    out: what tells "scope emptied the selection" from "no doc says so"."""
+    rest = [t for t in tracked if scope.is_doc(t) and t not in set(chosen)]
+    hits = where.narrow(rest, read, sel.where).docs
+    attrs = repo.attributes(root, hits, scope.ATTRIBUTES, rev=rev) if hits else {}
+    out: dict[str, int] = {}
+    for h in hits:
+        kind = scope.place(h, attrs.get(h)).kind
+        why = kind if kind != "doc" else "the paths named, --only or --exclude"
+        out[why] = out.get(why, 0) + 1
+    return out
 
 
 def read_docs(root: Path, docs: list[str], noisy: bool) -> tuple[list[mentions_mod.Mention], list[str], list[str]]:
@@ -199,11 +238,11 @@ def foreign(root: Path, mentions: list[Mention], removed: dict[str, Change], pac
 
 
 def run(root: Path, sel: scope.Scope, noisy: bool = False,
-        planned: tuple[list[str], list[str], list[str]] | None = None,
+        planned: Plan | None = None,
         also: tuple[str, ...] = ()) -> AuditResult:
     """The audit of `root`'s docs. Names and paths in the nested repositories `also`
     (directories relative to `root`) count as present."""
-    tracked, docs, left_out = planned or plan(root, sel)
+    tracked, docs, left_out, chosen = planned or plan(root, sel)
     subs = nested(root, also)
     if subs:
         configure(root, tracked, None, quiet=True)
@@ -211,7 +250,7 @@ def run(root: Path, sel: scope.Scope, noisy: bool = False,
     # A doc path into a nested repository (`api/app/main.py`) resolves against its files.
     reach = tracked + [d + t for d in also for t in repo.tracked(root / d)]
     findings = resolve.resolve(found, gather(root, reach, found, also=subs))
-    return AuditResult(root, docs, found, findings, unreadable, skipped, left_out, scope.unread(tracked, sel))
+    return AuditResult(root, docs, found, findings, unreadable, skipped, left_out, scope.unread(tracked, sel), chosen)
 
 
 def nest(outer: AuditResult, inner: AuditResult, prefix: str) -> AuditResult:
@@ -228,4 +267,6 @@ def nest(outer: AuditResult, inner: AuditResult, prefix: str) -> AuditResult:
         skipped=outer.skipped + [prefix + d for d in inner.skipped],
         history_left_out=outer.history_left_out + [prefix + d for d in inner.history_left_out],
         unread_formats=outer.unread_formats + [prefix + d for d in inner.unread_formats],
+        selection=where.merge(outer.selection, inner.selection, prefix)
+        if outer.selection and inner.selection else outer.selection,
     )

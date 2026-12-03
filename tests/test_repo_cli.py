@@ -372,6 +372,70 @@ class LocketTest(TempRepo):
             self.assertEqual((docs, note in err), (everything, True), extra)
 
 
+class WhereTest(TempRepo):
+    """`--where` narrows audit and scope to docs whose front matter says so, prints what it
+    selected on every run, holds unjudgeable docs in doubt, and refuses an empty selection
+    with its cause."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.commit({"a.py": "def old_name():\n    pass\n",
+                     "docs/help.md": "---\ncategory: helpers\n---\nUse `old_name`.\n",
+                     "docs/guide.md": "---\ncategory: guides\n---\nUse `old_name`.\n",
+                     "docs/odd.md": "---\ncategory:\n  name: helpers\n---\nUse `old_name`.\n",
+                     "CHANGELOG.md": "---\ncategory: notes\n---\nUse `old_name`.\n"})
+        self.commit({"a.py": "x = 1\n"})
+
+    def gage(self, *args: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = cli.main([*args, "--root", str(self.root)])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_audit_reads_only_the_selected_docs_and_says_so(self) -> None:
+        code, out, _ = self.gage("audit", "--all", "--where", "category=helpers")
+        self.assertEqual(code, 0)
+        self.assertIn("Selected 1 doc where category=helpers (of 3 in scope; 1 in doubt)", out)
+        self.assertIn("docs/odd.md  category has a value Gage cannot compare", out)
+        self.assertIn("docs/help.md:4", out)
+        self.assertNotIn("docs/guide.md", out)
+        got = json.loads(self.gage("audit", "--all", "--json", "--where", "category=helpers")[1])
+        self.assertEqual({f["doc"] for f in got["findings"]}, {"docs/help.md"})
+        self.assertEqual((got["selection"]["selected"], got["selection"]["in_scope"]), (1, 3))
+        self.assertIsNone(json.loads(self.gage("audit", "--all", "--json")[1])["selection"])
+
+    def test_plan_and_scope_preview_the_selection(self) -> None:
+        _, out, _ = self.gage("audit", "--all", "--plan", "--where", "category=guides")
+        self.assertEqual(out.splitlines()[0], "gage audit would read 1 docs under " + str(self.root.resolve()))
+        self.assertIn("  docs/guide.md", out)
+        _, out, _ = self.gage("scope", "docs", "--where", "category=helpers", "--where", "category=guides")
+        self.assertIn("selected     docs/guide.md", out)
+        self.assertIn("selected     docs/help.md", out)
+
+    def test_an_empty_selection_fails_with_its_cause(self) -> None:
+        # docs/odd.md is in doubt for any category, so a selection with it is never empty.
+        code, out, _ = self.gage("audit", "--all", "--where", "category=nope")
+        self.assertEqual(code, 0)
+        self.assertIn("Selected 0 docs where category=nope (of 3 in scope; 1 in doubt)", out)
+        code, _, err = self.gage("audit", "--all", "--exclude", "docs/odd.md", "--where", "category=nope")
+        self.assertEqual(code, 2)
+        self.assertIn("category has: guides, helpers", err)
+        _, _, err = self.gage("audit", "--all", "--exclude", "docs/odd.md", "--where", "category=notes")
+        self.assertIn("1 doc matches category=notes, but scope leaves it out (history: 1)", err)
+        _, _, err = self.gage("audit", "docs", "--exclude", "docs/odd.md", "--where", "category=notes")
+        self.assertIn("scope leaves it out (history: 1)", err)
+        code, _, err = self.gage("scope", "--where", "kind=x")
+        self.assertEqual((code, "no doc in scope has kind" in err), (2, True))
+        code, out, err = self.gage("audit", "--all", "--exclude", "docs/odd.md", "--where", "category=nope", "--allow-empty")
+        self.assertEqual(code, 0)
+        self.assertIn("--allow-empty passes it", err)
+        self.assertIn("Selected 0 docs", out)
+
+    def test_a_bad_flag_is_a_usage_error(self) -> None:
+        for spec in ("category", "seo.title=x"):
+            self.assertEqual(self.gage("audit", "--all", "--where", spec)[0], 2, spec)
+
+
 class ScopeWriteTest(TempRepo):
     def setUp(self) -> None:
         super().setUp()
@@ -779,6 +843,10 @@ class RuntimeBuiltTest(TempRepo):
         # A root doc naming what the nested repository removed is drift, dated by its history.
         self.commit({"docs/b.md": "See `gone()`.\n"}, "three")
         self.assertIn(("docs/b.md", "gone()"), drifted("--nested"))
+        # --where narrows the nested repository's docs too.
+        (api / "README.md").write_text("---\ncategory: api\n---\nCall `gone()`.\n")
+        commit_all(api, "three")
+        self.assertEqual(drifted("--nested", "--where", "category=api"), {("api/README.md", "gone()")})
         # --plan counts the nested repository's docs with the root's.
         def plan(*extra: str) -> str:
             out = io.StringIO()

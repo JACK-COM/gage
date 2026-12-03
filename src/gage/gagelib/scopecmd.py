@@ -8,8 +8,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import attrfile, audit, picker, repo, scope
-from .cliutil import UsageError, confirm, repo_path, repo_paths
+from . import attrfile, audit, picker, repo, report, scope
+from .cliutil import UsageError, confirm, judge_selection, repo_path, repo_paths, where_terms
 from .repo import find_root
 
 
@@ -277,6 +277,19 @@ def _edit(a: argparse.Namespace, root: Path) -> int:
     return _write_attrs(a, root, target, set_to, drop, ask=True)
 
 
+def _where(a: argparse.Namespace, root: Path) -> int:
+    """`gage scope [PATHS] --where KEY=VALUE`: the docs a run with the same flags selects,
+    each doc in doubt with why, and the line every such run prints."""
+    sel = scope.Scope(tuple(repo_paths(a, root)), history=a.history, where=where_terms(a))
+    planned = audit.plan(root, sel)
+    assert planned.selection is not None
+    judge_selection(root, sel, planned, planned.selection, a.allow_empty)
+    print("\n".join(report.selection_lines(planned.selection)))
+    for d in planned.docs:
+        print(f"{'selected':<12} {d}")
+    return 0
+
+
 def cmd_scope(a: argparse.Namespace) -> int:
     """With no paths: the built-in rules, and what they and the attributes leave out here.
     With paths: each doc under them, whether `gage audit PATH` reads it, and the rule that
@@ -294,6 +307,8 @@ def cmd_scope(a: argparse.Namespace) -> int:
         return _mark(a, root)
     if a.user or a.dry_run:
         raise UsageError("--user and --dry-run go with --mark or --edit")
+    if a.where:
+        return _where(a, root)
     tracked = repo.tracked(root)
     audit.configure(root, tracked, None)
     paths = repo_paths(a, root)

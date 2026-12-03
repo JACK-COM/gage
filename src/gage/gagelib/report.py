@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from .check import CheckResult, Flag
     from .model import Change
     from .resolve import Finding
+    from .where import Selection
 
 
 def _why(f: Finding) -> str:
@@ -81,7 +82,8 @@ def text(r: AuditResult, unknown: bool = False) -> str:
     own = [f for f in r.findings if f.kind in ("unknown-own", "unknown-in-tree") and not f.mention.noisy]
     assembled = [f for f in r.findings if f.kind == "unknown-built" and not f.mention.noisy]
     noisy = [f for f in r.findings if f.mention.noisy]
-    out = [f"gage audit: {len(r.docs)} docs, {len(r.mentions)} mentions in {r.root}", *_history_note(r.history_left_out)]
+    out = [f"gage audit: {len(r.docs)} docs, {len(r.mentions)} mentions in {r.root}",
+           *selection_lines(r.selection), *_history_note(r.history_left_out)]
     out += _section("Drifted: the code had it, the docs still say it", drift)
     out += _section("Possibly built at runtime: check by hand", generated)
     out += _section("A bare name that matches only a path deleted deep in the tree: check by hand", bare)
@@ -124,7 +126,22 @@ def as_json(r: AuditResult) -> str:
         "skipped": r.skipped,
         "history_left_out": r.history_left_out,
         "unread_formats": r.unread_formats,
+        "selection": r.selection.as_dict() if r.selection else None,
     }, indent=2)
+
+
+def selection_lines(s: Selection | None) -> list[str]:
+    """The `--where` line, then each doc in doubt and each front-matter block Gage could not read."""
+    if s is None:
+        return []
+    out = [s.line()]
+    if s.doubt:
+        out += ["", f"In doubt: front matter that might select these docs, which Gage could not judge: {len(s.doubt)}",
+                *(f"  {d}  {w}" for d, w in s.doubt)]
+    if s.unread:
+        shown = ", ".join(d for d, _ in s.unread[:5]) + (f" and {len(s.unread) - 5} more" if len(s.unread) > 5 else "")
+        out += ["", f"Front matter Gage could not read, naming no selected key: {shown}"]
+    return out
 
 
 CHECK_WHY = {

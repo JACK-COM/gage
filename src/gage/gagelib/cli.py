@@ -25,8 +25,9 @@ from . import (
     resolve,
     review,
     scope,
+    where,
 )
-from .cliutil import UsageError, confirm, repo_paths
+from .cliutil import UsageError, confirm, judge_selection, repo_paths, where_terms
 from .repo import RepoError, find_root
 from .scopecmd import cmd_scope
 
@@ -36,7 +37,7 @@ CONFIRM_ABOVE = 200
 
 def _selector(a: argparse.Namespace, root: Path) -> scope.Scope:
     return scope.Scope(
-        tuple(repo_paths(a, root)), tuple(a.only), tuple(a.exclude), history=a.history
+        tuple(repo_paths(a, root)), tuple(a.only), tuple(a.exclude), history=a.history, where=where_terms(a)
     )
 
 
@@ -44,14 +45,22 @@ def cmd_audit(a: argparse.Namespace) -> int:
     root = find_root(Path(a.root or ".").resolve())
     sel = _selector(a, root)
     nested = repo.ignored_repositories(root)
-    inner = scope.Scope((), sel.only, sel.exclude, history=sel.history)
+    inner = scope.Scope((), sel.only, sel.exclude, history=sel.history, where=sel.where)
     also = tuple(nested) if a.nested else ()
     # Nested docs are read only when no paths are named; named paths say which docs to read.
-    inner_docs = {d: audit.plan(root / d, inner)[1] for d in also} if not sel.paths else {}
+    inner_plans = {d: audit.plan(root / d, inner, quiet=True) for d in also} if not sel.paths else {}
     planned = audit.plan(root, sel)
-    docs = planned[1] + [d + doc for d, ds in inner_docs.items() for doc in ds]
+    docs = planned.docs + [d + doc for d, p in inner_plans.items() for doc in p.docs]
+    chosen = planned.selection
+    for d, p in inner_plans.items():
+        if chosen and p.selection:
+            chosen = where.merge(chosen, p.selection, d)
+    if chosen:
+        judge_selection(root, sel, planned, chosen, a.allow_empty)
     if a.plan:
         print(f"gage audit would read {len(docs)} docs under {root}")
+        if chosen:
+            print("\n".join(report.selection_lines(chosen) + [f"  {d}" for d in docs]))
         return 0
     if sel.is_whole_repo() and not a.all:
         if not sys.stdin.isatty():
@@ -70,7 +79,7 @@ def cmd_audit(a: argparse.Namespace) -> int:
               f"({shown}); names only they hold read as drift or never seen. --nested reads them too.",
               file=sys.stderr)
     result = audit.run(root, sel, noisy=a.noisy, planned=planned, also=also)
-    for d in inner_docs:
+    for d in inner_plans:
         result = audit.nest(result, audit.run(root / d, inner, noisy=a.noisy), d)
     print(report.as_json(result) if a.json else report.text(result, unknown=a.unknown))
     if result.findings and not a.json:
@@ -208,11 +217,29 @@ examples:
   gage scope                          which docs a run leaves out, and how to change that
   gage scope blog/ --mark read        read a directory the built-in rules leave out
   gage scope --edit                   choose what to read in a list
+  gage scope --where category=guides  the docs whose front matter says category: guides
   gage selftest                       an offline smoke check of the install
   gage help review                    for an agent: turn findings into a review
 
 `gage <command> -h` has that command's flags. The guide:
 https://github.com/JACK-COM/homebrew-panoply/blob/main/docs/gage/README.md"""
+
+
+def _where_flags(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--where",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="only docs whose front matter (the YAML block between --- lines at the top) has "
+        "KEY set to VALUE, or a list holding it; repeat a key to accept more values, add keys "
+        "to require each. Values match as written: `on` is the text on, never true",
+    )
+    p.add_argument(
+        "--allow-empty",
+        action="store_true",
+        help="with --where, pass with a notice when nothing is selected, rather than fail",
+    )
 
 
 def parser() -> argparse.ArgumentParser:
@@ -280,6 +307,7 @@ def parser() -> argparse.ArgumentParser:
     a.add_argument(
         "--fail-on-drift", action="store_true", help="exit 1 when any drift is found"
     )
+    _where_flags(a)
     a.add_argument(
         "--root",
         help="start the repository search here (default: the current directory)",
@@ -337,6 +365,7 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="explain as `gage audit --history` would read",
     )
+    _where_flags(sc)
     sc.add_argument(
         "--mark",
         choices=("read", "history", "ignore", "default"),

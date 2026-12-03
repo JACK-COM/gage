@@ -216,6 +216,7 @@ class Scope:
     only: tuple[str, ...] = ()           # globs a doc must match one of
     exclude: tuple[str, ...] = field(default=())  # globs that remove a doc
     history: bool = False                # read history documents too
+    where: tuple[tuple[str, frozenset[str]], ...] = ()  # `--where` terms, applied by `audit.plan`
 
     def is_whole_repo(self) -> bool:
         return not (self.paths or self.only)
