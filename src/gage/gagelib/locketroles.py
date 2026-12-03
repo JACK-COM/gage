@@ -50,7 +50,7 @@ def roles(root: Path) -> tuple[dict[str, str] | None, str]:
     except (ValueError, KeyError, TypeError, AttributeError):
         return None, f"`locket roles` gave unreadable JSON, {_FALLBACK}"
     if got.get("complete") is False:
-        return None, f"Locket's walk of this store stopped at its size limit, so its roles cover part of it, {_FALLBACK}"
+        return None, f"Locket's walk of this store stopped at its size limit before naming every file, {_FALLBACK}"
     if got.get("trusted") is False:
         return None, f"this store's locket.json is not trusted (`locket trust` it), {_FALLBACK}"
     # A file the walk passes over (a link, an oversize file) is still a doc, so it reads as one.
