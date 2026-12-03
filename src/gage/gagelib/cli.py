@@ -135,7 +135,7 @@ def cmd_check(a: argparse.Namespace) -> int:
     sel = _selector(a, root)
     # Probed only on request: check runs in hooks and CI, where the note would be noise.
     result = check.run(root, base, head, sel, tuple(repo.ignored_repositories(root)) if a.nested else (),
-                       comments=a.comments)
+                       comments=a.comments, full_history=a.full_history)
     if result.selection and not result.emptied:
         judge_selection(root, sel, repo.tracked(root, head), result.selection, a.allow_empty, rev=head)
     if result.emptied and a.allow_empty:
@@ -380,6 +380,12 @@ def parser() -> argparse.ArgumentParser:
         "--staged",
         action="store_true",
         help="check staged work against HEAD (the default)",
+    )
+    c.add_argument(
+        "--full-history",
+        action="store_true",
+        help=f"date a name an added line cites through all history, not only the newest "
+        f"{check.CHECK_HISTORY:,} commits; a name removed earlier otherwise warns instead of blocking",
     )
     c.add_argument(
         "--only",

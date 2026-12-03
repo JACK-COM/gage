@@ -1478,6 +1478,30 @@ class CheckTest(TempRepo):
         _, out = self.run_check("--json")
         self.assertFalse(json.loads(out)["narrowed"])
 
+    def test_check_dates_added_names_in_recent_history_unless_asked_for_all(self) -> None:
+        """A name never in the code would walk every commit, so check reads the newest
+        CHECK_HISTORY; one removed before them warns, and --full-history blocks it."""
+        from gagelib import check as check_mod
+        self.commit({"a.py": "def keep_name():\n    pass\n"}, "drops old_name")
+        for i in range(3):
+            self.commit({f"n{i}.py": "x = 1\n"}, f"later {i}")
+        (self.root / "guide.md").write_text("Call `old_name`.\n", encoding="utf-8")
+        git(self.root, "add", "-A")
+        old = check_mod.CHECK_HISTORY
+        check_mod.CHECK_HISTORY = 2
+        self.addCleanup(setattr, check_mod, "CHECK_HISTORY", old)
+        code, out = self.run_check("--json")
+        got = json.loads(out)
+        self.assertEqual((code, got["history_cut"]), (0, 2))
+        self.assertEqual([f["reason"] for f in got["flags"]], ["added-unknown"])
+        code, out = self.run_check()
+        self.assertIn("--full-history", out)
+        code, out = self.run_check("--json", "--full-history")
+        self.assertEqual((code, [f["reason"] for f in json.loads(out)["flags"]]), (1, ["cites-drift"]))
+        check_mod.CHECK_HISTORY = 50
+        code, out = self.run_check("--json")
+        self.assertEqual((code, json.loads(out)["history_cut"]), (1, None))
+
     def test_staged_removal_blocks(self) -> None:
         (self.root / "a.py").write_text("def keep_name():\n    pass\n", encoding="utf-8")
         git(self.root, "add", "-A")

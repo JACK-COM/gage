@@ -44,6 +44,7 @@ class CheckResult:
     selection: where.Selection | None = None  # what `--where` chose, on either side of the change
     emptied: bool = False  # `--where` matched docs at the base and none at the head
     narrowed: bool = False  # the change touched only docs, adding or editing them, so only they were read
+    history_cut: int | None = None  # an added name went undated within this many newest commits
     structure: bool = True  # ast-grep was on PATH, so comments were checked and a name only they hold was not live
 
     @property
@@ -154,8 +155,14 @@ def _params_gone(root: Path, base: str, head_texts: dict[str, str], added: dict[
             if s.key not in before or s.line in added.get(s.path, set())]
 
 
+# A name on an added line that the code lacks is dated by history: drift if it was removed,
+# which blocks, else another system's name or a typo, which warns. A name never in the code
+# walks every commit to learn that, so a check reads this many of the newest by default.
+CHECK_HISTORY = 20_000
+
+
 def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...] = (),
-        comments: bool = True) -> CheckResult:
+        comments: bool = True, full_history: bool = False) -> CheckResult:
     """The flags a change from `base` to `head` raises. Names and paths in the nested
     repositories `also` resolve against their working trees and date by their history;
     their own docs are not checked, since the change never touched them."""
@@ -194,7 +201,8 @@ def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...
     on_added_lines = [m for m in found if m.line in added.get(m.doc, set())]
     # A doc path into a nested repository (`api/app/main.py`) resolves against its files.
     reach = tracked + [d + t for d in also for t in repo.tracked(root / d)]
-    facts = audit.gather(root, reach, found, rev=head, history_for=on_added_lines, also=subs)
+    limit = None if full_history else CHECK_HISTORY
+    facts = audit.gather(root, reach, found, rev=head, history_for=on_added_lines, also=subs, history_limit=limit)
     findings = audit.cites_its_change([root, *(n.root for n in subs)], resolve.resolve(found, facts))
     left, unplaced, base_files = _introduced(findings, facts.present, root, base)
     findings = [replace(f, missing=left[f]) if f in left else f for f in findings]
@@ -228,5 +236,8 @@ def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...
             flags.append(Flag(f, "added-unknown"))
     if comments and structure.available() and not narrowed:
         flags += _params_gone(root, base, code_texts, added)
+    cut = None
+    if limit is not None and any(fl.reason == "added-unknown" for fl in flags) and repo.longer_than(root, limit, head):
+        cut = limit
     return CheckResult(root, base, head, docs, flags, left_out, scope.unread(tracked, sel), chosen, emptied,
-                       structure=structure.available(), narrowed=narrowed)
+                       structure=structure.available(), narrowed=narrowed, history_cut=cut)
