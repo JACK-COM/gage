@@ -25,7 +25,9 @@ project you do not own.
    Say what the run could not see instead of reporting it clean.
 
 2. Run the audit
-   gage audit --all --json --unknown > audit.json
+   gage audit --all --json --unknown --suspects > audit.json
+   If the run says ast-grep is not installed, install it first: without it,
+   code comments go unread and keep the names they cite live.
    On an unfamiliar repository, read `gage scope` first. It lists the docs a
    run leaves out and why.
 
@@ -57,10 +59,12 @@ project you do not own.
    and reference pages full of examples produce most of the noise.
 
 5. Look past the names Gage lists
-   For each file a change touches, read its comments and docstrings. Ask
-   whether each one still describes the code beneath it. Gage's removed
-   names for that file are a starting list; a comment can go stale without
-   naming anything removed.
+   Read each entry under `suspects`, newest change first. Open the doc line
+   and the commit that changed the cited signature. Judge it real, arguable
+   or noise as in step 4. A change that only adds type hints is noise.
+   Then, for each file a change touches, read its comments and docstrings.
+   Ask whether each one still describes the code beneath it. Gage audits the
+   backticked names in them; a comment can go stale without naming one.
 
 6. Report
    For each real or arguable finding, give the doc and line, the stale name,

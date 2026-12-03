@@ -27,8 +27,8 @@ Then run `gage selftest`, and add `gage check --staged` to your pre-commit hook.
 
 ## Requirements
 
-Python 3.11 or later and git. Gage reads only tracked files: it ignores inherited `GIT_*` variables, except a hook's own index, and is safe inside a git hook.
-Gage reads Markdown and MDX docs, and works with any code beside them. Tested on macOS; on Windows, run it under WSL.
+Python 3.11 or later. Gage works with your git installation. Gage can also work with [ast-grep](https://ast-grep.github.io) to find the names, definitions and comments in your code. Gage reads only tracked files: it ignores inherited `GIT_*` variables, except a hook's own index, and is safe inside a git hook.
+Gage reads Markdown, MDX and reStructuredText docs and, with ast-grep, the comments in Swift, Kotlin, Python, TypeScript, JavaScript, Go and Ruby code; it works with any code beside them. Tested on macOS; on Windows, run it under WSL.
 
 ## Developing
 
@@ -36,6 +36,8 @@ Gage reads Markdown and MDX docs, and works with any code beside them. Tested on
 - `scope` picks the docs
 - `mentions` finds the code-shaped text in them
 - `repo` is the only module that runs git
+- `structure` is the only module that runs ast-grep, through `_languages`, panoply-lib's language table
+- `suspects` lists the doc lines whose cited signature changed after them
 - `locketroles` is the only module that runs `locket`, to learn a memory store's ledgers
 - `resolve` sorts each mention into a finding
 - `audit` and `check` are the two verbs
