@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 from . import frontmatter, scope
 
-Terms = tuple[tuple[str, frozenset[str]], ...]
+Terms = scope.Terms
 SHOWN = 12  # values an empty-selection error lists before counting the rest
 
 
@@ -52,6 +52,7 @@ class Selection:
     no_format: list[str] = field(default_factory=list)  # reStructuredText: no front matter Gage reads
     values: dict[str, set[str]] = field(default_factory=dict)
     with_front_matter: int = 0
+    present: set[str] = field(default_factory=set)  # selected keys some doc has, set or empty
 
     def line(self) -> str:
         """The line every `--where` run prints, so a CI log shows what the gate covered."""
@@ -82,6 +83,7 @@ def narrow(docs: list[str], read: Callable[[str], str | None], t: Terms) -> Sele
     unread: list[tuple[str, str]] = []
     no_format: list[str] = []
     values: dict[str, set[str]] = {k: set() for k, _ in t}
+    present: set[str] = set()
     with_fm = 0
     keys = {k for k, _ in t}
     for doc in docs:
@@ -90,7 +92,7 @@ def narrow(docs: list[str], read: Callable[[str], str | None], t: Terms) -> Sele
             continue
         text = read(doc)
         if text is None:
-            doubt.append((doc, "could not be read"))
+            doubt.append((doc, "could not be read: a symlink, never followed, or text that is not UTF-8"))
             continue
         block = frontmatter.parse(text)
         if block.kind == "none":
@@ -103,6 +105,8 @@ def narrow(docs: list[str], read: Callable[[str], str | None], t: Terms) -> Sele
             continue
         got = []
         for key, wanted in t:
+            if key in block.fields:
+                present.add(key)
             values[key].update(block.fields.get(key) or ())
             got.append(frontmatter.matches(block, key, wanted))
         if False in got:
@@ -113,7 +117,7 @@ def narrow(docs: list[str], read: Callable[[str], str | None], t: Terms) -> Sele
                                "(a nested map, a multi-line or flow-map value, an anchor, or a repeated key)"))
             continue
         chosen.append(doc)
-    return Selection(t, chosen, len(docs), doubt, unread, no_format, values, with_fm)
+    return Selection(t, chosen, len(docs), doubt, unread, no_format, values, with_fm, present)
 
 
 def merge(outer: Selection, inner: Selection, prefix: str) -> Selection:
@@ -124,7 +128,13 @@ def merge(outer: Selection, inner: Selection, prefix: str) -> Selection:
     return Selection(outer.terms, outer.docs + [prefix + d for d in inner.docs], outer.in_scope + inner.in_scope,
                      outer.doubt + moved(inner.doubt), outer.unread + moved(inner.unread),
                      outer.no_format + [prefix + d for d in inner.no_format], values,
-                     outer.with_front_matter + inner.with_front_matter)
+                     outer.with_front_matter + inner.with_front_matter, outer.present | inner.present)
+
+
+def _shown(value: str) -> str:
+    """A value a doc supplied, fit for a terminal: control characters escaped, long ones cut."""
+    cut = value[:40] + ("..." if len(value) > 40 else "")
+    return cut if cut.isprintable() else repr(cut)
 
 
 def why_empty(s: Selection, scope_left_out: dict[str, int]) -> str:
@@ -141,10 +151,12 @@ def why_empty(s: Selection, scope_left_out: dict[str, int]) -> str:
         return f"no doc in scope has front matter, the `---` block at the top of a Markdown doc{rst}"
     for key, wanted in s.terms:
         seen = s.values.get(key, set())
-        if not seen:
+        if key not in s.present:
             return f"no doc in scope has {key} in its front matter"
+        if not seen:
+            return f"every doc in scope that has {key} leaves it empty"
         if not seen & wanted:
-            shown = sorted(seen)
+            shown = [_shown(v) for v in sorted(seen)]
             more = f" and {len(shown) - SHOWN} more" if len(shown) > SHOWN else ""
             return f"no doc in scope has {key}=" + " or ".join(sorted(wanted)) + f"; {key} has: {', '.join(shown[:SHOWN])}{more}"
     return f"no doc in scope matches all of {what}"

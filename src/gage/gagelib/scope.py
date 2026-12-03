@@ -208,6 +208,7 @@ HISTORY_DIRS = frozenset({"changelog", "changelogs", "release-notes", "release_n
 # third-party one. An attribute nobody set leaves the built-in rule in force.
 ATTRIBUTES = ("gage-history", "gage-ignore")
 NO_ATTRS = {a: "unspecified" for a in ATTRIBUTES}
+Terms = tuple[tuple[str, frozenset[str]], ...]  # `--where`: each key with the values it accepts
 
 
 @dataclass(frozen=True)
@@ -216,10 +217,10 @@ class Scope:
     only: tuple[str, ...] = ()           # globs a doc must match one of
     exclude: tuple[str, ...] = field(default=())  # globs that remove a doc
     history: bool = False                # read history documents too
-    where: tuple[tuple[str, frozenset[str]], ...] = ()  # `--where` terms, applied by `audit.plan`
+    where: Terms = ()                    # `--where` terms, applied by `audit.plan`
 
     def is_whole_repo(self) -> bool:
-        return not (self.paths or self.only)
+        return not (self.paths or self.only or self.where)
 
 
 def _under(path: str, roots: tuple[str, ...]) -> bool:
@@ -328,28 +329,39 @@ def select(tracked: list[str], scope: Scope, attrs: dict[str, dict[str, str]]) -
     `i18n/*` both cover a whole tree. A doc that is history, ignored or third-party is read
     only under a path given inside its own kind (`vendor/x/`, `CHANGELOG.md`, an ignored
     directory) or, for history, with `history`."""
+    out, left_out = [], []
+    for path, why in left_out_by(tracked, scope, attrs).items():
+        if why is None:
+            out.append(path)
+        elif why == "history":
+            left_out.append(path)
+    return sorted(out), sorted(left_out)
+
+
+def left_out_by(paths: list[str], scope: Scope, attrs: dict[str, dict[str, str]]) -> dict[str, str | None]:
+    """Each path with the first rule, in `select`'s order, that leaves it out of a run, or
+    None when the run reads it: what an empty `--where` names as the cause."""
     roots = _roots(scope)
     named = {k: tuple(r for r in roots if r != "." and k in (place(r, attrs.get(r)).kind,
                                                               place(probe(r), attrs.get(probe(r))).kind))
              for k in LEFT_OUT}
-    out, left_out = [], []
-    for path in tracked:
+
+    def why(path: str) -> str | None:
         v = place(path, attrs.get(path))
         if v.kind == "not-doc":
-            continue
+            return "not a doc"
         if roots and "." not in roots and not _under(path, roots):
-            continue
+            return "outside the paths named"
         if v.kind in ("ignored", "third-party") and not _under(path, named[v.kind]):
-            continue
+            return v.kind
         if scope.only and not any(fnmatchcase(path, g) for g in scope.only):
-            continue
+            return "--only"
         if any(fnmatchcase(path, g) for g in scope.exclude):
-            continue
+            return "--exclude"
         if v.kind == "history" and not scope.history and not _under(path, named["history"]):
-            left_out.append(path)
-            continue
-        out.append(path)
-    return sorted(out), sorted(left_out)
+            return "history"
+        return None
+    return {p: why(p) for p in paths}
 
 
 def unread(tracked: list[str], sel: Scope) -> list[str]:

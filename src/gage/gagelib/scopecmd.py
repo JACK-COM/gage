@@ -9,7 +9,8 @@ import tempfile
 from pathlib import Path
 
 from . import attrfile, audit, picker, repo, report, scope
-from .cliutil import UsageError, confirm, judge_selection, repo_path, repo_paths, where_terms
+from .cliutil import UsageError, confirm, repo_path, repo_paths
+from .wherecmd import judge_selection, where_terms
 from .repo import find_root
 
 
@@ -282,9 +283,11 @@ def _where(a: argparse.Namespace, root: Path) -> int:
     each doc in doubt with why, and the line every such run prints."""
     sel = scope.Scope(tuple(repo_paths(a, root)), history=a.history, where=where_terms(a))
     planned = audit.plan(root, sel)
-    assert planned.selection is not None
-    judge_selection(root, sel, planned.tracked, planned.selection, a.allow_empty)
-    print("\n".join(report.selection_lines(planned.selection)))
+    chosen = planned.selection
+    if chosen is None:  # `plan` narrows whenever the scope has `--where` terms
+        raise RuntimeError("--where gave no selection")
+    judge_selection(root, sel, planned.tracked, chosen, a.allow_empty)
+    print("\n".join(report.selection_lines(chosen)))
     for d in planned.docs:
         print(f"{'selected':<12} {d}")
     return 0
@@ -301,6 +304,8 @@ def cmd_scope(a: argparse.Namespace) -> int:
         )
     if a.mark and a.history:
         raise UsageError("--history explains; it does not go with --mark")
+    if a.where and (a.edit or a.mark):
+        raise UsageError("--where previews a selection; it does not go with --mark or --edit")
     if a.edit:
         return _edit(a, root)
     if a.mark:
@@ -309,6 +314,8 @@ def cmd_scope(a: argparse.Namespace) -> int:
         raise UsageError("--user and --dry-run go with --mark or --edit")
     if a.where:
         return _where(a, root)
+    if a.allow_empty:
+        raise UsageError("--allow-empty goes with --where")
     tracked = repo.tracked(root)
     audit.configure(root, tracked, None)
     paths = repo_paths(a, root)

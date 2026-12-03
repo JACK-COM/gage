@@ -59,29 +59,32 @@ def plan(root: Path, sel: scope.Scope, quiet: bool = False) -> Plan:
     return Plan(tracked, chosen.docs, left_out, chosen)
 
 
+def _load(path: Path) -> tuple[str | None, bool]:
+    """(text, is a symlink). A symlink can point outside the repository, so it is never
+    followed; text that is not UTF-8 is None."""
+    if path.is_symlink():
+        return None, True
+    try:
+        return path.read_text(encoding="utf-8-sig"), False
+    except (OSError, UnicodeDecodeError):
+        return None, False
+
+
 def work_text(root: Path, doc: str) -> str | None:
     """A doc's text in the work tree, or None for a symlink or text that is not UTF-8."""
-    path = root / doc
-    if path.is_symlink():
-        return None
-    try:
-        return path.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeDecodeError):
-        return None
+    return _load(root / doc)[0]
 
 
-def left_out_matches(root: Path, tracked: list[str], sel: scope.Scope, chosen: list[str],
+def left_out_matches(root: Path, tracked: list[str], sel: scope.Scope,
                      read: Callable[[str], str | None], rev: str | None = repo.WORKTREE) -> dict[str, int]:
-    """Docs outside `chosen` that `--where` would select, counted by the rule that left each
-    out: what tells "scope emptied the selection" from "no doc says so"."""
-    rest = [t for t in tracked if scope.is_doc(t) and t not in set(chosen)]
-    hits = where.narrow(rest, read, sel.where).docs
-    attrs = repo.attributes(root, hits, scope.ATTRIBUTES, rev=rev) if hits else {}
+    """The tracked docs `--where` would select, counted by the scope rule that left each out:
+    for an empty selection, what tells "scope emptied it" from "no doc says so"."""
+    hits = where.narrow([t for t in tracked if scope.is_doc(t)], read, sel.where).docs
+    attrs = repo.attributes(root, scope.attr_paths(hits, sel), scope.ATTRIBUTES, rev=rev) if hits else {}
     out: dict[str, int] = {}
-    for h in hits:
-        kind = scope.place(h, attrs.get(h)).kind
-        why = kind if kind != "doc" else "the paths named, --only or --exclude"
-        out[why] = out.get(why, 0) + 1
+    for why in scope.left_out_by(hits, sel, attrs).values():
+        if why is not None:
+            out[why] = out.get(why, 0) + 1
     return out
 
 
@@ -91,13 +94,11 @@ def read_docs(root: Path, docs: list[str], noisy: bool) -> tuple[list[mentions_m
     found: list[mentions_mod.Mention] = []
     unreadable, skipped = [], []
     for doc in docs:
-        path = root / doc
-        if path.is_symlink():
+        text, link = _load(root / doc)
+        if link:
             skipped.append(doc)
             continue
-        try:
-            text = path.read_text(encoding="utf-8-sig")
-        except (OSError, UnicodeDecodeError):
+        if text is None:
             unreadable.append(doc)
             continue
         found.extend(mentions_mod.extract(doc, text, noisy=noisy))
@@ -244,7 +245,8 @@ def run(root: Path, sel: scope.Scope, noisy: bool = False,
     (directories relative to `root`) count as present."""
     tracked, docs, left_out, chosen = planned or plan(root, sel)
     subs = nested(root, also)
-    if subs:
+    if subs or planned is not None:
+        # The scope's Sphinx and Locket rules are global: another repository's plan may have set them.
         configure(root, tracked, None, quiet=True)
     found, unreadable, skipped = read_docs(root, docs, noisy)
     # A doc path into a nested repository (`api/app/main.py`) resolves against its files.
@@ -267,6 +269,4 @@ def nest(outer: AuditResult, inner: AuditResult, prefix: str) -> AuditResult:
         skipped=outer.skipped + [prefix + d for d in inner.skipped],
         history_left_out=outer.history_left_out + [prefix + d for d in inner.history_left_out],
         unread_formats=outer.unread_formats + [prefix + d for d in inner.unread_formats],
-        selection=where.merge(outer.selection, inner.selection, prefix)
-        if outer.selection and inner.selection else outer.selection,
     )

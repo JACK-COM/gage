@@ -422,8 +422,12 @@ class WhereTest(TempRepo):
         self.assertIn("category has: guides, helpers", err)
         _, _, err = self.gage("audit", "--all", "--exclude", "docs/odd.md", "--where", "category=notes")
         self.assertIn("1 doc matches category=notes, but scope leaves it out (history: 1)", err)
-        _, _, err = self.gage("audit", "docs", "--exclude", "docs/odd.md", "--where", "category=notes")
-        self.assertIn("scope leaves it out (history: 1)", err)
+        # The cause is the first rule that leaves the doc out, in the order a run applies them.
+        _, _, err = self.gage("audit", "docs", "--history", "--exclude", "docs/odd.md", "--where", "category=notes")
+        self.assertIn("scope leaves it out (outside the paths named: 1)", err)
+        _, _, err = self.gage("audit", "--all", "--history", "--exclude", "docs/odd.md", "--exclude", "CHANGELOG.md",
+                              "--where", "category=notes")
+        self.assertIn("scope leaves it out (--exclude: 1)", err)
         code, _, err = self.gage("scope", "--where", "kind=x")
         self.assertEqual((code, "no doc in scope has kind" in err), (2, True))
         code, out, err = self.gage("audit", "--all", "--exclude", "docs/odd.md", "--where", "category=nope", "--allow-empty")
@@ -434,6 +438,20 @@ class WhereTest(TempRepo):
     def test_a_bad_flag_is_a_usage_error(self) -> None:
         for spec in ("category", "seo.title=x"):
             self.assertEqual(self.gage("audit", "--all", "--where", spec)[0], 2, spec)
+        for args in (("scope", "docs", "--mark", "read", "--dry-run", "--where", "category=x"),
+                     ("scope", "--allow-empty"), ("audit", "--all", "--allow-empty")):
+            self.assertEqual(self.gage(*args)[0], 2, args)
+
+    def test_a_ci_run_with_where_needs_no_all(self) -> None:
+        with mock.patch("sys.stdin.isatty", return_value=False):
+            self.assertEqual(self.gage("audit", "--where", "category=helpers")[0], 0)
+
+    def test_unreadable_docs_and_blocks_are_named(self) -> None:
+        (self.root / "docs" / "link.md").symlink_to("help.md")
+        self.commit({"docs/toml.md": "+++\ntitle = \"x\"\n+++\nHi.\n"})
+        _, out, _ = self.gage("audit", "--all", "--where", "category=helpers")
+        self.assertIn("docs/link.md  could not be read: a symlink, never followed", out)
+        self.assertIn("Front matter Gage could not read, naming no selected key: docs/toml.md", out)
 
 
 class WhereCheckTest(TempRepo):
@@ -915,6 +933,10 @@ class RuntimeBuiltTest(TempRepo):
         (api / "README.md").write_text("---\ncategory: api\n---\nCall `gone()`.\n")
         commit_all(api, "three")
         self.assertEqual(drifted("--nested", "--where", "category=api"), {("api/README.md", "gone()")})
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            cli.main(["audit", "--all", "--json", "--nested", "--where", "category=api", "--root", str(self.root)])
+        self.assertEqual(json.loads(out.getvalue())["selection"]["selected"], 1)
         # --plan counts the nested repository's docs with the root's.
         def plan(*extra: str) -> str:
             out = io.StringIO()

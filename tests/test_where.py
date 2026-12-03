@@ -76,6 +76,11 @@ class WhyEmptyTest(unittest.TestCase):
         self.assertTrue(where.why_empty(where.narrow(sorted(many), many.get, where.terms(["k=x"])), {})
                         .endswith("v10, v11 and 3 more"))
         self.assertIn("no doc in scope has kind", where.why_empty(narrow("kind=x"), {}))
+        empty = {"x.md": "---\ncategory:\n---\n"}
+        self.assertEqual(where.why_empty(where.narrow(["x.md"], empty.get, where.terms(["category=a"])), {}),
+                         "every doc in scope that has category leaves it empty")
+        odd = {"x.md": "---\ncategory: a\x1b[31m\n---\n"}  # a real escape byte
+        self.assertIn("'a\\x1b[31m'", where.why_empty(where.narrow(["x.md"], odd.get, where.terms(["category=b"])), {}))
         self.assertIn("matches all of", where.why_empty(narrow("category=guides", "status=live"), {}))
         none = where.narrow(["d.md", "h.rst"], DOCS.get, where.terms(["category=helpers"]))
         self.assertIn("no doc in scope has front matter", where.why_empty(none, {}))

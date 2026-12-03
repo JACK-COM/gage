@@ -28,9 +28,10 @@ from . import (
     scope,
     where,
 )
-from .cliutil import UsageError, confirm, judge_selection, repo_paths, where_terms
+from .cliutil import UsageError, confirm, repo_paths
 from .repo import RepoError, find_root
 from .scopecmd import cmd_scope
+from .wherecmd import judge_selection, where_terms
 
 # A whole-repo audit past this many docs asks first when a person is at the terminal.
 CONFIRM_ABOVE = 200
@@ -80,8 +81,10 @@ def cmd_audit(a: argparse.Namespace) -> int:
               f"({shown}); names only they hold read as drift or never seen. --nested reads them too.",
               file=sys.stderr)
     result = audit.run(root, sel, noisy=a.noisy, planned=planned, also=also)
-    for d in inner_plans:
-        result = audit.nest(result, audit.run(root / d, inner, noisy=a.noisy), d)
+    for d, p in inner_plans.items():
+        result = audit.nest(result, audit.run(root / d, inner, noisy=a.noisy, planned=p), d)
+    if chosen:
+        result = replace(result, selection=chosen)
     print(report.as_json(result) if a.json else report.text(result, unknown=a.unknown))
     if result.findings and not a.json:
         print(f"\n{review.FOOTER}")
