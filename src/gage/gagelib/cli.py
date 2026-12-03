@@ -142,8 +142,10 @@ def cmd_check(a: argparse.Namespace) -> int:
         print(f"gage: this change removes the last doc where {where.describe(sel.where)}, "
               "and --allow-empty passes it", file=sys.stderr)
         result = replace(result, emptied=False)
-    print(report.check_json(result) if a.json else report.check_text(result))
-    if result.flags and not a.json:
+    form = "json" if a.json else a.format
+    print({"json": report.check_json, "codequality": report.check_codequality, "junit": report.check_junit,
+           "text": report.check_text}[form](result))
+    if result.flags and form == "text":
         print(f"\n{review.FOOTER}")
     return 1 if result.blocking else 0
 
@@ -413,7 +415,13 @@ def parser() -> argparse.ArgumentParser:
         help="leave out code comments and docstrings, which are read when ast-grep is installed: "
              "their backticked names and their parameter lists",
     )
-    c.add_argument("--json", action="store_true", help="print flags as JSON")
+    c.add_argument("--json", action="store_true", help="print flags as JSON (--format json)")
+    c.add_argument(
+        "--format",
+        choices=("text", "json", "codequality", "junit"),
+        default="text",
+        help="how to print: text, json, a GitLab Code Quality report, or JUnit XML for other CI systems",
+    )
     c.add_argument(
         "--nested",
         action="store_true",

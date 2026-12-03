@@ -2,8 +2,10 @@
 was made."""
 from __future__ import annotations
 
+import hashlib
 import json
 import posixpath
+from xml.sax.saxutils import escape, quoteattr
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
@@ -329,3 +331,55 @@ def check_json(r: CheckResult) -> str:
             "function": fl.finding.function,
         } for fl in r.flags],
     }, indent=2)
+
+
+def _gate_problems(r: CheckResult) -> list[tuple[str, str]]:
+    """(path, message) for what blocks a check beside its flags: a doc whose front matter the
+    gate could not judge, and a change that removes the last doc the gate selects."""
+    out = [(d, f"the --where gate could not judge this doc: {why}") for d, why in (r.selection.doubt if r.selection else [])]
+    if r.emptied and r.selection:
+        out.append((".", f"this change removes the last doc where {describe(r.selection.terms)}"))
+    return out
+
+
+def check_codequality(r: CheckResult) -> str:
+    """The flags as a GitLab Code Quality report, which a merge request shows inline: a
+    blocking flag is a blocker, a flag to check by hand is minor. The fingerprint leaves the
+    line out, so a flag keeps its identity when lines above it move."""
+    def issue(path: str, line: int, desc: str, check: str, severity: str, key: str) -> dict[str, object]:
+        return {"type": "issue", "check_name": f"gage/{check}", "description": desc, "severity": severity,
+                "categories": ["Documentation"], "location": {"path": path, "lines": {"begin": line}},
+                "fingerprint": hashlib.sha1(key.encode("utf-8")).hexdigest()}
+    out = [issue(fl.finding.mention.doc, fl.finding.mention.line, _flag_line(fl).strip().split("  ", 1)[1],
+                 fl.reason, "blocker" if fl.blocking else "minor",
+                 f"{fl.finding.mention.doc}\0{fl.finding.mention.text}\0{fl.reason}") for fl in r.flags]
+    out += [issue(path, 1, msg, "gate", "blocker", f"{path}\0{msg}") for path, msg in _gate_problems(r)]
+    return json.dumps(out, indent=2)
+
+
+def check_junit(r: CheckResult) -> str:
+    """The check as a JUnit report, which most CI systems read: one test case per doc read,
+    failing on a blocking flag, with flags to check by hand in its output."""
+    by_doc: dict[str, list[Flag]] = {}
+    for fl in r.flags:
+        by_doc.setdefault(fl.finding.mention.doc, []).append(fl)
+    gate = _gate_problems(r)
+    cases = []
+    for doc in sorted(set(r.docs) | set(by_doc) | {p for p, _ in gate}):
+        flags = sorted(by_doc.get(doc, []), key=lambda fl: fl.finding.mention.line)
+        block = [_flag_line(fl).strip() for fl in flags if fl.blocking] + [f"{p}: {m}" for p, m in gate if p == doc]
+        warn = [_flag_line(fl).strip() for fl in flags if not fl.blocking]
+        body = ""
+        if block:
+            body += (f"<failure message={quoteattr(f'{len(block)} blocking')} type=\"drift\">"
+                     f"{escape(chr(10).join(block))}</failure>")
+        if warn:
+            body += f"<system-out>{escape('Check by hand:' + chr(10) + chr(10).join(warn))}</system-out>"
+        cases.append((bool(block), f"  <testcase classname=\"gage.check\" name={quoteattr(doc)}>{body}</testcase>"))
+    failures = sum(1 for failed, _ in cases if failed)
+    return "\n".join([
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        f'<testsuite name="gage check" tests="{len(cases)}" failures="{failures}" errors="0">',
+        *(c for _, c in cases),
+        "</testsuite>",
+    ])
