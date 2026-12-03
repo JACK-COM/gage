@@ -1,0 +1,24 @@
+Ruling,Category,Area,Date
+"Gage is a drop-in: it reads only what git already holds and needs no annotation, claims file, index or language parser, so it runs as a plain CLI under any hook runner.",product,architecture,2026-12-01
+"Drift is a name or path the code once had and no longer has; only drifted findings from backticked mentions are certain, and only certain findings may block.",design,detection,2026-12-01
+"`gage check` blocks only drift a change adds, with the base commit as the ratchet, so Gage keeps no baseline file and never blocks a team on history it did not make.",design,check,2026-12-01
+"Co-change statistics are declined: a correlation between files is no claim, and it keeps vouching for a link a rename has already broken.",design,detection,2026-12-01
+A sidecar claims file and required inline source markers are declined as an authoring burden; markers stay an opt-in for a doc a team wants gated.,product,architecture,2026-12-01
+"Locket owns which files a memory store reads: Gage asks `locket roles --json` and never parses `locket.json`, and it reads such a store for noise removal only, never sold as drift-finding there.",design,architecture,2026-12-02
+"The tagline pairs the name with its job (""gage: docs that still match the code"") because the test tool `gauge` sits one vowel away in homebrew-core; Tally, Drifter, Tessera and Symbolon were declined.",product,naming,2026-12-01
+Vendored and generated code makes a name live but never dates its removal; excluding vendored code from presence too was measured on grafana/tempo and added about 37 false drifts.,design,scope,2026-12-02
+"A removal-note rule only demotes a finding to check-by-hand and never hides one, so a loose match costs a warning; a grammar that skipped governed names was rejected for hiding live names and backtracking quadratically.",design,detection,2026-12-02
+"People change what Gage reads through the git attributes `gage-history` and `gage-ignore`, never a Gage config file, and the writer orders its rules by path prefix; reimplementing git's wildmatch to order globs misordered about one sequence in twenty under fuzzing.",design,scope,2026-12-02
+"A data file deleted whole dates no removal, while a key edited out of a surviving data file or a name in a deleted source file still does.",design,detection,2026-12-02
+"A run never prints a clean result over zero docs read, and names the docs it could not read.",design,report,2026-12-02
+"Rename detection stays in the removal walk, because dropping it loses keys from a data file renamed and edited in one commit.",design,detection,2026-12-02
+"A doc-local name is one the doc's own example defines by keyword (`def`, `class`, `const`); a bare `name = value` line is never a definition, because a config example is the doc's claim about the code.",design,detection,2026-12-02
+Gage parses each Sphinx conf.py with `ast` and never runs it.,design,scope,2026-12-02
+"An audit is root-only by default; `--nested` opts in to repositories the root's .gitignore leaves out, and `--against REPO` to one kept elsewhere.",product,scope,2026-12-02
+"Telling a string literal from an identifier is declined, since Gage reads no syntax, and tracked data files count as code, since a key edited out of a config file is real drift.",design,detection,2026-12-02
+"A bare file name that only one deep path ever carried stays check-by-hand: on every corpus measured, the only such citations named a file that had moved to another repository.",design,detection,2026-12-02
+"The placeholder pattern stays narrow, because a real name it matched (`get_bar`, `MySQLdb`, `db2`) would lose its block, and a real removed segment inside a placeholder (`foo.real_gone()`) stays certain.",design,detection,2026-12-02
+"Every fix round gets a narrow convention audit before release, and a failing control must fail for its stated reason.",process,release,2026-12-02
+"A release is done only once tested from Homebrew: `brew upgrade`, `gage -v`, `gage selftest`, `brew test` and the rst and Django controls.",process,release,2026-12-01
+"A positive control for `check` is a code-only rebuild of a real removal commit, because a well-kept repository edits its docs in the same commit and always passes.",process,testing,2026-12-02
+Drift found in a third-party project while validating Gage is evidence only and is never filed upstream.,process,testing,2026-12-02
