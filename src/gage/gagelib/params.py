@@ -193,7 +193,9 @@ def _structured(files: dict[str, str]) -> list[Stale]:
         counts[(d.path, d.name)] = counts.get((d.path, d.name), 0) + 1
     for d in defined:
         lang = structure.language_of(d.path)
-        if lang not in _DOC_PARAM or counts[(d.path, d.name)] > 1:
+        # A name defined twice may carry one doc for both (a TypeScript overload list, a
+        # Python property's setter). A Swift overload always has its own body and its own doc.
+        if lang not in _DOC_PARAM or (counts[(d.path, d.name)] > 1 and lang != "swift"):
             continue
         doc = _doc_above(lang, blocks.get(d.path, []), d.start)
         if doc is None:
