@@ -198,6 +198,19 @@ func f(_ x: Int, with y: Int) -> Int { x }
 '''
         self.assertEqual(stale({"d.swift": text}), {("f", "gone_sw")})
 
+    def test_swift_initializers_are_read(self) -> None:
+        text = '''struct S {
+    /// - Parameters:
+    ///   - a: kept
+    ///   - gone_init: old
+    init(a: Int, label b: String) {}
+
+    /// - Parameter x: kept
+    init?(x: Int) {}
+}
+'''
+        self.assertEqual(stale({"i.swift": text}), {("init", "gone_init")})
+
     def test_yard_takes_a_type_on_either_side(self) -> None:
         text = '''# @param a [String] kept
 # @param [Integer] gone_rb old

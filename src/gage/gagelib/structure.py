@@ -238,11 +238,19 @@ def definitions(files: dict[str, str]) -> tuple[list[Defined], set[str]]:
     if not files or not available():
         return [], set()
     langs = {lang for p in files if (lang := language_of(p))}
-    hits, refused = _scan_all({lang: table.definition_rules(lang) for lang in langs}, files)
+    rules = {lang: table.definition_rules(lang) for lang in langs}
+    if "swift" in rules:
+        rules["swift"] += "\n---\n" + _SWIFT_INIT
+    hits, refused = _scan_all(rules, files)
     out = []
     for h in hits:
         lang = language_of(h["file"])
         if not lang:
+            continue
+        if h["ruleId"] == "swift-init":
+            start = h["range"]["start"]["line"] + 1
+            out.append(Defined("init", h["file"], start, start + _signature_lines(h["text"], "function") - 1,
+                               h["range"]["end"]["line"] + 1))
             continue
         entry = table.LANGUAGES[lang]["definition"][int(h["ruleId"].rsplit("-", 1)[1])]
         header = re.sub(r"@\w+(?:\([^)]*\))?\s*", "", h["text"]).split("\n", 1)[0]  # decorators, attributes
@@ -252,6 +260,11 @@ def definitions(files: dict[str, str]) -> tuple[list[Defined], set[str]]:
             out.append(Defined(name, h["file"], start, start + _signature_lines(h["text"], entry["kind"]) - 1,
                                h["range"]["end"]["line"] + 1))
     return out, refused
+
+
+# Swift's initializers carry no name node, so the shared language table cannot list them;
+# Gage reads them by kind, named `init`, for the parameter check.
+_SWIFT_INIT = "id: swift-init\nlanguage: swift\nrule:\n  kind: init_declaration"
 
 
 def _defined_name(header: str) -> str | None:
