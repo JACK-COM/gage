@@ -223,7 +223,8 @@ class Scope:
         return not (self.paths or self.only or self.where)
 
 
-def _under(path: str, roots: tuple[str, ...]) -> bool:
+def under(path: str, roots: tuple[str, ...]) -> bool:
+    """Whether `path` is one of `roots` or inside one."""
     return any(path == r or path.startswith(r.rstrip("/") + "/") for r in roots)
 
 
@@ -350,15 +351,15 @@ def left_out_by(paths: list[str], scope: Scope, attrs: dict[str, dict[str, str]]
         v = place(path, attrs.get(path))
         if v.kind == "not-doc":
             return "not a doc"
-        if roots and "." not in roots and not _under(path, roots):
+        if roots and "." not in roots and not under(path, roots):
             return "outside the paths named"
-        if v.kind in ("ignored", "third-party") and not _under(path, named[v.kind]):
+        if v.kind in ("ignored", "third-party") and not under(path, named[v.kind]):
             return v.kind
         if scope.only and not any(fnmatchcase(path, g) for g in scope.only):
             return "--only"
         if any(fnmatchcase(path, g) for g in scope.exclude):
             return "--exclude"
-        if v.kind == "history" and not scope.history and not _under(path, named["history"]):
+        if v.kind == "history" and not scope.history and not under(path, named["history"]):
             return "history"
         return None
     return {p: why(p) for p in paths}
@@ -375,7 +376,7 @@ def unread(tracked: list[str], sel: Scope) -> list[str]:
         other = near is not None and bool(_OTHER_DIRS[near]) and t.lower().endswith(_OTHER_DIRS[near])
         if not (t.lower().endswith(UNREAD_SUFFIXES) or other) or third_party(t):
             continue
-        if roots and "." not in roots and not _under(t, roots):
+        if roots and "." not in roots and not under(t, roots):
             continue
         if sel.only and not any(fnmatchcase(t, g) for g in sel.only):
             continue

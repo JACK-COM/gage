@@ -4,8 +4,8 @@ those comments are, and where a name is defined.
 
 Optional by design. Without ast-grep, or for a language the table lacks or a rule ast-grep
 refuses, every answer is "nothing known" and Gage reads by text as before; `available`
-says which. ast-grep reads files, so text at a revision is written to a scratch directory
-first, at its tracked path."""
+says which. ast-grep reads files, so the text read, from the work tree or a revision, is
+written to a scratch directory first, at its tracked path."""
 from __future__ import annotations
 
 import re
@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import tempfile
 from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -69,7 +70,11 @@ def _scan_all(rules_for: dict[str, str], files: dict[str, str]) -> tuple[list[di
         for lang, paths in by_lang.items():
             for i in range(0, len(paths), FILES_PER_SCAN):
                 try:
-                    got, no = table.scan(rules_for[lang], paths[i:i + FILES_PER_SCAN], cwd=tmp, timeout=SCAN_SECONDS)
+                    # `./` keeps a file named like an option (`-x.py`) a path
+                    got, no = table.scan(rules_for[lang], [f"./{p}" for p in paths[i:i + FILES_PER_SCAN]],
+                                         cwd=tmp, timeout=SCAN_SECONDS)
+                    for h in got:
+                        h["file"] = h["file"].removeprefix("./")
                 except (OSError, subprocess.TimeoutExpired):
                     got, no = [], True  # ast-grep gone or stuck: nothing known, read by text
                 if no:
@@ -134,7 +139,8 @@ def comment_only(root: Path, words: Iterable[str], rev: str | None, exclude: Ite
 def code_held(root: Path, words: Iterable[str], rev: str | None, exclude: Iterable[str]) -> set[str]:
     """Which of `words` the code at `rev` holds as a name: a node of one of the table's name
     kinds, in a file the table reads. A word only ever in comments, strings or markup is
-    not known to have been code."""
+    not known to have been code. A word whose language ast-grep refused counts as held,
+    since nothing says it was not code."""
     words = {w for w in words if re.fullmatch(r"\w+", w)}
     if not words or not available():
         return set()
@@ -147,8 +153,9 @@ def code_held(root: Path, words: Iterable[str], rev: str | None, exclude: Iterab
     held = set()
     for w, fs in holders.items():
         langs = {lang for f in fs if f in files and (lang := language_of(f))}
-        hits, _ = _scan_all({lang: table.name_rules(lang, w) for lang in langs}, {f: files[f] for f in fs if f in files})
-        if hits:
+        hits, refused = _scan_all({lang: table.name_rules(lang, w) for lang in langs},
+                                  {f: files[f] for f in fs if f in files})
+        if hits or refused:
             held.add(w)
     return held
 
@@ -165,11 +172,9 @@ _EXAMPLE = re.compile(r"^\s*(?:>>>|\.\.\.)(?:\s|$)")
 
 
 def own_code(root: Path, rev: str | None = repo.WORKTREE) -> list[str]:
-    """The files of the repository's own code at `rev` the language table reads: no docs, no
-    files .gitattributes marks vendored or generated (read from the work tree, as git does)."""
-    raw = repo._git(root, "ls-files", "-z", *repo._pathspec(scope.NOT_CODE_GLOBS, own=True))
-    own = [p for p in raw.decode("utf-8", "replace").split("\0") if p and language_of(p)]
-    return own if rev is repo.WORKTREE else sorted(set(own) & set(repo.tracked(root, rev)))
+    """The files of the repository's own code at `rev` the language table reads: no docs,
+    and none .gitattributes marks vendored or generated."""
+    return [p for p in repo.own_files(root, scope.NOT_CODE_GLOBS, rev) if language_of(p)]
 
 
 def comment_mentions(root: Path, paths: list[str], rev: str | None = repo.WORKTREE) -> list[mentions_mod.Mention]:
@@ -195,3 +200,64 @@ def mentions_in(files: dict[str, str]) -> list[mentions_mod.Mention]:
                 if kind:
                     out.append(mentions_mod.Mention(h["file"], first + i, mentions_mod.LINE_SUFFIX.sub("", m.group(2).strip()), kind))
     return sorted(set(out), key=lambda m: (m.doc, m.line, m.text))
+
+
+# A keyword that introduces a definition: the name is the next word.
+_DEFINER = re.compile(r"\b(?:(?:def|class|func|fun|function|interface|type|enum|struct|protocol|object|typealias"
+                      r"|module|actor)\s+)+(?:self\.)?(?:\([^)]*\)\s*)?([A-Za-z_]\w*)")
+# A modifier word, when another word follows it: `static get foo()`, never `get(key)`.
+_MODIFIER = re.compile(r"(?:async|static|get|set|public|private|protected|readonly|override|abstract|export"
+                       r"|default|declare|const|let|var)\s+(?=[A-Za-z_*#])")
+# A kind whose signature can run over several lines; any other counts by its first line.
+_CALLABLE = re.compile(r"function|method|variable_declarator")
+# The line ending a signature: a Python header's colon, or a brace or arrow opening a body.
+_HEADER_END = re.compile(r"(?::|\{|=>|=)\s*(?:#.*|//.*)?$")
+
+
+@dataclass(frozen=True)
+class Defined:
+    name: str
+    path: str
+    start: int      # 1-based
+    signature: int  # the signature's last line
+    last: int       # the node's last line: what it encloses
+
+
+def definitions(files: dict[str, str]) -> tuple[list[Defined], set[str]]:
+    """(every definition the table's rules find in `files`, the languages ast-grep refused)."""
+    if not files or not available():
+        return [], set()
+    langs = {lang for p in files if (lang := language_of(p))}
+    hits, refused = _scan_all({lang: table.definition_rules(lang) for lang in langs}, files)
+    out = []
+    for h in hits:
+        lang = language_of(h["file"])
+        if not lang:
+            continue
+        entry = table.LANGUAGES[lang]["definition"][int(h["ruleId"].rsplit("-", 1)[1])]
+        header = re.sub(r"@\w+(?:\([^)]*\))?\s*", "", h["text"]).split("\n", 1)[0]  # decorators, attributes
+        name = _defined_name(header)
+        if name:
+            start = h["range"]["start"]["line"] + 1
+            out.append(Defined(name, h["file"], start, start + _signature_lines(h["text"], entry["kind"]) - 1,
+                               h["range"]["end"]["line"] + 1))
+    return out, refused
+
+
+def _defined_name(header: str) -> str | None:
+    """The name a definition's first line defines: the word after a defining keyword
+    (`def get(`, `func (r T) Get(`, `def self.make`), else the first word that is not a
+    modifier (`static get size()`, `foo = () =>`, Go's `Foo struct`)."""
+    if m := _DEFINER.search(header):
+        return m.group(1)
+    rest = _MODIFIER.sub("", header.lstrip(), count=8) if _MODIFIER.match(header.lstrip()) else header.lstrip()
+    m2 = re.match(r"[*#]?([A-Za-z_]\w*)", rest)
+    return m2.group(1) if m2 else None
+
+
+def _signature_lines(text: str, kind: str) -> int:
+    """How many lines a definition's signature takes: up to the line opening its body."""
+    if not _CALLABLE.search(kind):
+        return 1
+    lines = text.split("\n")
+    return next((i + 1 for i, line in enumerate(lines[:40]) if _HEADER_END.search(line)), 1)

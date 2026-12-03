@@ -139,6 +139,45 @@ def _pathspec(exclude: Iterable[str], *, own: bool = False) -> list[str]:
     return ["--", ".", *_globs(exclude, "exclude,"), *(_NOT_OWN if own else ())]
 
 
+def own_files(root: Path, exclude: Iterable[str], rev: str | None = WORKTREE) -> list[str]:
+    """The files of the repository's own code at `rev` (the work tree, INDEX or a commit):
+    tracked, outside the `exclude` globs, and not marked vendored or generated. A commit's
+    files come from a diff against the empty tree, the one listing that takes the
+    attribute pathspec, so a file the index has since lost is still listed."""
+    spec = _pathspec(exclude, own=True)
+    if rev is None:
+        raw = _git(root, "ls-files", "-z", *spec)
+    else:
+        empty = _git(root, "hash-object", "-t", "tree", "--stdin", stdin="").decode().strip()
+        target = ["--cached", empty] if rev == INDEX else [empty, rev]
+        raw = _git(root, "diff", "--name-only", "-z", "--no-renames", *target, *spec)
+    return [p for p in raw.decode("utf-8", "replace").split("\0") if p]
+
+
+def blame(root: Path, path: str, ranges: Iterable[tuple[int, int]]) -> dict[int, tuple[str, int]]:
+    """For each work-tree line of `path` in `ranges` (1-based, inclusive), the commit that
+    last changed it and its committer time, read past whitespace and the commits
+    .git-blame-ignore-revs names. A line no commit holds yet is left out."""
+    args = ["blame", "--porcelain", "-w"]
+    if (root / ".git-blame-ignore-revs").is_file():
+        args += ["--ignore-revs-file", ".git-blame-ignore-revs"]
+    for a, b in sorted(set(ranges)):
+        args += ["-L", f"{a},{b}"]
+    raw = _git(root, *args, "--", path).decode("utf-8", "replace")
+    times: dict[str, int] = {}
+    out: dict[int, tuple[str, int]] = {}
+    sha, line = "", 0
+    for row in raw.split("\n"):
+        head = row.split(" ")
+        if len(head) >= 3 and len(head[0]) in (40, 64) and all(c in "0123456789abcdef" for c in head[0]):
+            sha, line = head[0], int(head[2])  # SHA-1 or SHA-256
+        elif row.startswith("committer-time "):
+            times[sha] = int(row.split(" ", 1)[1])
+        elif row.startswith("\t") and sha.strip("0"):
+            out[line] = (sha, times[sha])
+    return out
+
+
 def links(root: Path, rev: str) -> set[str]:
     """Every tracked symlink at `rev` (INDEX or a commit): `cat-file` reads one as its target's
     name, so a reader that must never follow a link asks here first."""

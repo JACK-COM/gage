@@ -1733,6 +1733,17 @@ class SuspectTest(TempRepo):
         self.commit({".git-blame-ignore-revs": sha + "\n"}, "ignore it")
         self.assertEqual(self.suspects(), set())
 
+    def test_a_dirty_work_tree_and_a_keyword_name_still_line_up(self) -> None:
+        # Blame reads the work tree, as mention lines do; `def get(self, key)` defines get.
+        self.commit({"lib.py": "class Client:\n    def fetch(self, url):\n        return url\n\n"
+                               "    def get(self, key):\n        pass\n",
+                     "README.md": "Call `Client.fetch` and `Client.get`.\n"}, "add get")
+        self.commit({"lib.py": "class Client:\n    def fetch(self, url):\n        return url\n\n"
+                               "    def get(self, key, default):\n        pass\n"}, "change get")
+        (self.root / "README.md").write_text("Intro.\n\nCall `Client.fetch` and `Client.get`.\n", encoding="utf-8")
+        (self.root / "lib.py").write_text("# header\n" + (self.root / "lib.py").read_text(encoding="utf-8"), encoding="utf-8")
+        self.assertEqual(self.suspects(), {("Client.get", 6)})
+
     def test_without_the_flag_there_is_no_suspect_list(self) -> None:
         out = io.StringIO()
         with redirect_stdout(out), redirect_stderr(io.StringIO()):
@@ -1771,8 +1782,31 @@ class Sha256Test(TempRepo):
     @unittest.skipUnless(shutil.which("ast-grep"), "ast-grep is not on PATH")
     def test_suspects_read_sha256_blame(self) -> None:
         self.commit({"lib.py": "def kept_fn(a):\n    pass\n", "README.md": "Call `kept_fn()`.\n"})
-        blamed = suspects._blame_times(self.root, "lib.py", [(1, 1)])
+        blamed = repo.blame(self.root, "lib.py", [(1, 1)])
         self.assertEqual(len(blamed[1][0]), 64)
+
+
+
+class OwnFilesTest(TempRepo):
+    def test_a_commits_own_files_include_one_the_index_lost_and_leave_out_vendored(self) -> None:
+        self.commit({"a.py": "x = 1\n", "v/b.py": "y = 2\n", "docs/c.md": "z\n",
+                     ".gitattributes": "v/** linguist-vendored\n"})
+        git(self.root, "rm", "-q", "--cached", "a.py")
+        self.assertEqual(repo.own_files(self.root, scope.NOT_CODE_GLOBS, "HEAD"), [".gitattributes", "a.py"])
+        self.assertEqual(repo.own_files(self.root, scope.NOT_CODE_GLOBS), [".gitattributes"])
+
+
+@unittest.skipUnless(shutil.which("ast-grep"), "ast-grep is not on PATH")
+class RefusedRuleTest(TempRepo):
+    def test_a_refused_rule_counts_a_word_as_code(self) -> None:
+        # Nothing known is not "never code": a removal stays dated when ast-grep refuses.
+        self.commit({"a.py": "def old_fn():\n    pass\n"})
+        self.assertEqual(structure.code_held(self.root, {"old_fn", "absent_fn"}, "HEAD", ()), {"old_fn"})
+        bogus = 'id: t\nlanguage: python\nrule: {"kind": "no_such_kind", "regex": "^old_fn$"}'
+        with mock.patch.object(structure.table, "name_rules", return_value=bogus):
+            self.assertEqual(structure.code_held(self.root, {"old_fn"}, "HEAD", ()), {"old_fn"})
+            self.commit({"b.py": "# old_fn\n"})
+            self.assertEqual(structure.code_held(self.root, {"old_fn"}, "HEAD", ()), {"old_fn"})
 
 
 if __name__ == "__main__":

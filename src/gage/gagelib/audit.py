@@ -348,7 +348,7 @@ def run(root: Path, sel: scope.Scope, noisy: bool = False,
     found, unreadable, skipped = read_docs(root, docs, noisy)
     if comments:
         # A code comment is a doc the code carries: its backticked names resolve like a doc's.
-        code = [p for p in structure.own_code(root) if sel.is_whole_repo() or scope._under(p, sel.paths)]
+        code = [p for p in structure.own_code(root) if sel.is_whole_repo() or scope.under(p, sel.paths)]
         found += structure.comment_mentions(root, code)
     own, errors = against_of(root, docs)
     groups: dict[Path | None, list[Mention]] = {}
@@ -358,7 +358,9 @@ def run(root: Path, sel: scope.Scope, noisy: bool = False,
     for target, part in groups.items():
         findings += _resolve(root, tracked, part, also, target)
     flagged = {f.mention for f in findings}
-    suspected = suspects_mod.find(root, [m for m in found if m not in flagged]) if suspects else None
+    # Only mentions resolved against this repository: another one's names have no definition here.
+    home = [m for m in found if m not in flagged and own.get(m.doc, against) is None]
+    suspected = suspects_mod.find(root, home) if suspects else None
     return AuditResult(root, docs, found, findings, unreadable, skipped, left_out, scope.unread(tracked, sel),
                        chosen, against, repo.history_reach(root), own, errors, structure.available(), suspected)
 

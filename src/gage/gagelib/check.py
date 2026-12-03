@@ -164,7 +164,7 @@ def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...
     added = repo.added_lines(root, base, head, scope.DOC_GLOBS)
     if comments and structure.available():
         # A code comment is a doc the code carries: its backticked names resolve like a doc's.
-        code = [p for p in structure.own_code(root, head) if sel.is_whole_repo() or scope._under(p, sel.paths)]
+        code = [p for p in structure.own_code(root, head) if sel.is_whole_repo() or scope.under(p, sel.paths)]
         code_texts = repo.read_many(root, code, head)
         found += structure.mentions_in(code_texts)
         texts = {**texts, **code_texts}
