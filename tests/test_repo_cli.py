@@ -1502,6 +1502,28 @@ class CheckTest(TempRepo):
         code, out = self.run_check("--json")
         self.assertEqual((code, json.loads(out)["history_cut"]), (1, None))
 
+    def test_ci_formats_carry_the_same_flags(self) -> None:
+        import xml.etree.ElementTree as ET
+        self.commit({"other.md": "Fine.\n"}, "two")
+        (self.root / "a.py").write_text("def keep_name():\n    pass\n", encoding="utf-8")
+        (self.root / "guide.md").write_text("Call `never_here`.\n", encoding="utf-8")
+        git(self.root, "add", "-A")
+        code, out = self.run_check("--format", "codequality")
+        issues = json.loads(out)
+        self.assertEqual(code, 1)
+        self.assertEqual({(i["location"]["path"], i["location"]["lines"]["begin"], i["severity"], i["check_name"])
+                          for i in issues},
+                         {("README.md", 1, "blocker", "gage/removed-here"), ("guide.md", 1, "minor", "gage/added-unknown")})
+        self.assertTrue(all("old_name" in i["description"] or "never_here" in i["description"] for i in issues))
+        code, out = self.run_check("--format", "junit")
+        suite = ET.fromstring(out)
+        cases = {c.get("name"): c for c in suite.iter("testcase")}
+        self.assertEqual((code, suite.get("failures")), (1, "1"))
+        self.assertIsNotNone(cases["README.md"].find("failure"))
+        self.assertIsNone(cases["guide.md"].find("failure"))
+        self.assertIn("never_here", cases["guide.md"].find("system-out").text)
+        self.assertIsNone(cases["other.md"].find("failure"))
+
     def test_staged_removal_blocks(self) -> None:
         (self.root / "a.py").write_text("def keep_name():\n    pass\n", encoding="utf-8")
         git(self.root, "add", "-A")
