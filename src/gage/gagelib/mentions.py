@@ -67,6 +67,16 @@ SUCCESSOR = re.compile(r"\bin favou?r of\b|\breplaced (?:by|with)\b|\bto\b|\buse
 HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]")
 # Clauses end at ; ! ? | and at a full stop that is not inside a version number (2.0).
 CLAUSE = re.compile(r"(?:[^;.!?|]|(?<=\d)\.(?=\d))+")
+# An issue or pull request number: `#1234`, `GH-1234`, `bpo-1234`, `issue 1234`, `.../pull/1234`,
+# Sphinx's :ticket:`1234`. A doc citing the number its removal commit names cites the removal on purpose.
+ISSUE = re.compile(r"(?:(?<![\w&/])#|\b(?:gh|bpo|issues?|pr|pulls?|ticket)[-\s/]?#?|:ticket:`)(\d{2,7})\b",
+                   re.IGNORECASE)
+
+
+def issue_numbers(text: str) -> frozenset[str]:
+    return frozenset(m.group(1).lstrip("0") for m in ISSUE.finditer(text))
+
+
 # A list item starts a new paragraph for removal notes: "- Removed `a`" never notes the next
 # item. `#.` is reStructuredText's auto-numbered item.
 ITEM = re.compile(r"^\s*(?:[-*+]|#\.|\d+[.)])\s")
@@ -89,6 +99,7 @@ class Mention:
     kind: str         # "name" or "path"
     noisy: bool = False
     noted: bool = False  # in a removal note: drift here is cited on purpose, so a person checks it
+    issues: frozenset[str] = frozenset()  # issue numbers its paragraph cites (`#1234`, `gh-1234`)
     local: bool = False  # its head names something the doc's own example defines
 
     @property
@@ -202,8 +213,11 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
         for line in para[:-1]:
             starts.append(starts[-1] + len(line) + 1)
         noted_here = set()
+        cited = issue_numbers(joined)
         for i, li, col in marks:
             at = starts[li] + col
+            if cited:
+                out[i] = replace(out[i], issues=cited)
             if any(a <= at < b for a, b in ranges) or out[i].text in repeated:
                 out[i] = replace(out[i], noted=True)
                 noted_here.add(out[i].text)

@@ -209,6 +209,14 @@ class CliTest(TempRepo):
         code, out, _ = self.run_cli("check", "HEAD~1..HEAD", "--json", "--root", str(self.root))
         self.assertEqual((code, json.loads(out)["history_left_out"]), (0, ["CHANGELOG.md"]))
 
+    def test_a_doc_citing_its_removal_commits_issue_is_noted(self) -> None:
+        self.commit({"b.py": "def gone_fn():\n    pass\n"})
+        self.commit({"b.py": "x = 2\n"}, "Drop the helper (#4321)")
+        self.commit({"docs/i.md": "`gone_fn` went away in #4321.\n\n`gone_fn` once lived here, see #99.\n"})
+        got = json.loads(self.run_cli("audit", "--all", "--json")[1])
+        rows = sorted((f["line"], f["noted"], f["certain"]) for f in got["findings"] if f["doc"] == "docs/i.md")
+        self.assertEqual(rows, [(1, True, False), (3, False, True)])
+
     def test_removal_note_drift_is_reported_apart(self) -> None:
         self.commit({"docs/up.md": "`old_name` is removed.\n"})
         _, out, _ = self.run_cli("audit", "--all")
@@ -606,7 +614,7 @@ class AgainstTest(TempRepo):
         commit_all(self.app, "one")
         (self.app / "src/app.py").write_text("def kept():\n    pass\n")
         git(self.app, "rm", "-q", "src/old.py")
-        commit_all(self.app, "two")
+        commit_all(self.app, "two (#77)")
 
     def audit(self, *extra: str) -> tuple[int, dict]:
         out = io.StringIO()
@@ -624,6 +632,12 @@ class AgainstTest(TempRepo):
         self.assertNotIn("kept()", {f["text"] for f in got["findings"]})
         self.assertNotIn("src/app.py", {f["text"] for f in got["findings"]})
         self.assertEqual(got["against"], str(self.app.resolve()))
+
+    def test_an_issue_cited_beside_a_name_matches_the_other_repositorys_commit(self) -> None:
+        self.commit({"notes/why.md": "`gone()` went away in #77.\n"})
+        _, got = self.audit("--against", str(self.app))
+        why = [(f["noted"], f["certain"]) for f in got["findings"] if f["doc"] == "notes/why.md"]
+        self.assertEqual(why, [(True, False)])
 
     def test_a_path_both_hold_but_the_other_deleted_is_flagged_for_a_person(self) -> None:
         self.commit({"src/old.py": "x = 2\n", "mine.py": "y = 1\n",

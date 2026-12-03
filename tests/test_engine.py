@@ -146,6 +146,13 @@ class RemovalSectionTest(unittest.TestCase):
         text = "## Guide\n\nCall `x_one`.\n\n`x_one` is removed.\n\nThen `x_one` again.\n"
         self.assertEqual([m.noted for m in mentions.extract("a.md", text)], [False, True, False])
 
+    def test_issue_numbers_a_paragraph_cites(self) -> None:
+        self.assertEqual(mentions.issue_numbers("See #1234, GH-56, bpo-0789, issue 42 and "
+                                                "https://github.com/o/r/pull/77, :ticket:`2448`. Not &#1234; a#99 or #7."),
+                         {"1234", "56", "789", "42", "77", "2448"})
+        found = mentions.extract("a.md", "`x_one` went away\nin #314.\n\n`y_two` stays.\n")
+        self.assertEqual([(m.text, m.issues) for m in found], [("x_one", {"314"}), ("y_two", frozenset())])
+
     def test_fenced_heading_starts_no_section(self) -> None:
         text = "```\n# Removed\n```\n`a_one`\n"
         self.assertEqual([m.noted for m in mentions.extract("a.md", text)], [False])

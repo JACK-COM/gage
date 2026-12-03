@@ -279,11 +279,29 @@ def run(root: Path, sel: scope.Scope, noisy: bool = False,
     found, unreadable, skipped = read_docs(root, docs, noisy)
     # A doc path into a nested repository (`api/app/main.py`) resolves against its files.
     reach = tracked + [d + t for d in also for t in repo.tracked(root / d)] + (there if against else [])
-    findings = resolve.resolve(found, gather(root, reach, found, also=subs))
+    findings = cites_its_change([root, *(n.root for n in subs)], resolve.resolve(found, gather(root, reach, found, also=subs)))
     if against is not None:
         findings += shadowed(found, tracked, there, against)
     return AuditResult(root, docs, found, findings, unreadable, skipped, left_out, scope.unread(tracked, sel),
                        chosen, against)
+
+
+def cites_its_change(roots: list[Path], findings: list[resolve.Finding]) -> list[resolve.Finding]:
+    """Findings whose doc paragraph cites an issue number the dating commit's subject names,
+    marked noted: the doc points at the change that removed the name, so it cites it on
+    purpose, and a person checks it rather than a gate blocking on it."""
+    shas = {f.change.sha for f in findings if f.change and f.mention.issues}
+    if not shas:
+        return findings
+    subject: dict[str, str] = {}
+    for r in roots:
+        subject |= repo.subjects(r, shas - set(subject))
+    out = []
+    for f in findings:
+        if f.change and f.mention.issues & mentions_mod.issue_numbers(subject.get(f.change.sha, "")):
+            f = replace(f, mention=replace(f.mention, noted=True))
+        out.append(f)
+    return out
 
 
 def shadowed(found: list[Mention], tracked: list[str], there: list[str], against: Path) -> list[resolve.Finding]:

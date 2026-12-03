@@ -157,7 +157,7 @@ def run(root: Path, base: str, head: str, sel: scope.Scope) -> CheckResult:
     added = repo.added_lines(root, base, head, scope.DOC_GLOBS)
     on_added_lines = [m for m in found if m.line in added.get(m.doc, set())]
     facts = audit.gather(root, tracked, found, rev=head, history_for=on_added_lines)
-    findings = resolve.resolve(found, facts)
+    findings = audit.cites_its_change([root], resolve.resolve(found, facts))
     left, unplaced, base_files = _introduced(findings, facts.present, root, base)
     findings = [replace(f, missing=left[f]) if f in left else f for f in findings]
     introduced = {replace(f, missing=seg) for f, seg in left.items()}

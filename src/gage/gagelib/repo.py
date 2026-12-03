@@ -293,6 +293,16 @@ def empty_tree(root: Path) -> str:
     return _git(root, "hash-object", "-t", "tree", "--stdin", stdin="").decode().strip()
 
 
+def subjects(root: Path, shas: set[str]) -> dict[str, str]:
+    """Each commit's subject line, for those of `shas` this repository holds."""
+    if not shas:
+        return {}
+    out = _git(root, "log", "--no-walk", "--ignore-missing", "--stdin", "--format=%H%x00%s",
+               stdin="\n".join(sorted(shas)) + "\n")
+    rows = (line.split("\0", 1) for line in out.decode("utf-8", "replace").splitlines() if "\0" in line)
+    return {sha: subject for sha, subject in rows}
+
+
 def renamed(root: Path, base: str, head: str) -> dict[str, str]:
     """Each path `base` holds that `head` (INDEX for what is staged) holds under another
     name, by git's rename detection: what lets a check follow a doc that moved."""

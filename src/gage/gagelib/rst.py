@@ -15,7 +15,18 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 
-from .mentions import CLAUSE, ITEM, REMOVAL, SUCCESSOR, Mention, classify, defined, doc_local, span_blank
+from .mentions import (
+    CLAUSE,
+    ITEM,
+    REMOVAL,
+    SUCCESSOR,
+    Mention,
+    classify,
+    defined,
+    doc_local,
+    issue_numbers,
+    span_blank,
+)
 
 DIRECTIVE = re.compile(r"^(\s*)\.\.\s+(?:([\w-]+):)?([\w-]+)::(.*)$")
 OBJECTS = frozenset(["class", "function", "method", "attribute", "exception", "data", "decorator", "property",
@@ -113,6 +124,7 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
     # A removal note can wrap, so notes are read a paragraph at a time: consecutive prose
     # lines joined, a list item or a directive starting a new one.
     para: list[str] = []
+    raw: list[str] = []                     # the same lines unblanked, for the issue numbers they cite
     marks: list[tuple[int, int, int]] = []  # (index in `out`, line in `para`, column)
     last = 0                                # the line `para` last took
 
@@ -122,10 +134,14 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
             starts = [0]
             for ln in para[:-1]:
                 starts.append(starts[-1] + len(ln) + 1)
+            cited = issue_numbers("\n".join(raw))
             for i, li, at in marks:
+                if cited:
+                    out[i] = replace(out[i], issues=cited)
                 if any(a <= starts[li] + at < b for a, b in ranges):
                     out[i] = replace(out[i], noted=True)
         para.clear()
+        raw.clear()
         marks.clear()
 
     for n, line in enumerate(lines, 1):
@@ -225,6 +241,7 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
         if n != last + 1 or directive or ITEM.match(line):
             flush()
         para.append(prose)
+        raw.append(line)
         last = n
         for at, span, loud in found:
             kind = classify(span)
