@@ -138,6 +138,17 @@ def _pathspec(exclude: Iterable[str], *, own: bool = False) -> list[str]:
     return ["--", ".", *_globs(exclude, "exclude,"), *(_NOT_OWN if own else ())]
 
 
+def links(root: Path, rev: str) -> set[str]:
+    """Every tracked symlink at `rev` (INDEX or a commit): `cat-file` reads one as its target's
+    name, so a reader that must never follow a link asks here first."""
+    if rev == INDEX:
+        out = _git(root, "ls-files", "-s", "-z")
+    else:
+        out = _git(root, "ls-tree", "-r", "-z", rev)
+    return {entry.split("\t", 1)[1] for entry in out.decode("utf-8", "replace").split("\0")
+            if entry.startswith("120000 ")}
+
+
 def tracked(root: Path, rev: str | None = WORKTREE) -> list[str]:
     """Every tracked path at `rev`, repository-relative with forward slashes. Untracked
     and ignored files are not part of the record, so they are never read."""
@@ -286,7 +297,8 @@ def renamed(root: Path, base: str, head: str) -> dict[str, str]:
     """Each path `base` holds that `head` (INDEX for what is staged) holds under another
     name, by git's rename detection: what lets a check follow a doc that moved."""
     target = ["--cached", base] if head == INDEX else [base, head]
-    out = _git(root, "diff", "--name-status", "-M", "-z", "--diff-filter=R", "--no-color", *target)
+    # -l0 lifts diff.renameLimit, past which git silently stops pairing renames.
+    out = _git(root, "diff", "--name-status", "-M", "-l0", "-z", "--diff-filter=R", "--no-color", *target)
     tokens = out.decode("utf-8", "replace").split("\0")
     return {tokens[i + 1]: tokens[i + 2] for i in range(0, len(tokens) - 2, 3) if tokens[i].startswith("R")}
 

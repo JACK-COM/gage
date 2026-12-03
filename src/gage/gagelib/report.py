@@ -6,14 +6,14 @@ import json
 import posixpath
 from typing import TYPE_CHECKING
 
+from .where import describe
+
 if TYPE_CHECKING:
     from .audit import AuditResult
     from .check import CheckResult, Flag
     from .model import Change
     from .resolve import Finding
     from .where import Selection
-
-from .where import describe
 
 
 def _why(f: Finding) -> str:

@@ -17,6 +17,7 @@ from .model import Change, Facts
 # A name is live wherever the repository ships it, bundled libraries included, but only a
 # change to its own code makes it drift: a vendor bump that drops a name a doc cites does
 # not, in `audit` or in `check`. Paths are another matter: a vendored file was still a file.
+_CONFIGURED: list[Path | None] = [None]  # the root the global scope rules were last set for
 CODE_ONLY = scope.DOC_GLOBS  # what presence searches: everything but the docs
 OWN_CODE = scope.NOT_CODE_GLOBS  # what removal history searches: no docs, no third-party files
 
@@ -195,6 +196,7 @@ def nested(root: Path, dirs: tuple[str, ...]) -> tuple[Nested, ...]:
 def configure(root: Path, tracked: list[str], rev: str | None, quiet: bool = False) -> None:
     """Read each Sphinx conf.py (from the work tree, or at `rev`, INDEX included) and set the run's doc
     suffixes from it, naming on stderr any whose `source_suffix` is computed."""
+    _CONFIGURED[0] = root
     confs = sphinx.configs(tracked)
     if rev is None:
         texts = {c: t for c in confs if (t := _read_text(root / c)) is not None}
@@ -245,7 +247,7 @@ def run(root: Path, sel: scope.Scope, noisy: bool = False,
     (directories relative to `root`) count as present."""
     tracked, docs, left_out, chosen = planned or plan(root, sel)
     subs = nested(root, also)
-    if subs or planned is not None:
+    if subs or _CONFIGURED[0] != root:
         # The scope's Sphinx and Locket rules are global: another repository's plan may have set them.
         configure(root, tracked, None, quiet=True)
     found, unreadable, skipped = read_docs(root, docs, noisy)

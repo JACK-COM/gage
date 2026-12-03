@@ -11,6 +11,7 @@ a removal the doc line itself notes ("`X` is removed"), and a deletion a bare na
 `values.yaml` may or may not mean."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -121,10 +122,13 @@ def select_both(root: Path, base: str, head: str, sel: scope.Scope, docs: list[s
     of the change and checks their union, followed through renames, so editing a doc's front
     matter in the change that breaks it cannot take it past the gate. A doc in doubt on
     either side stays in doubt. The base's scope uses the head's Sphinx setup."""
-    at_head = where.narrow(docs, texts.get, sel.where)
+    def reader(got: dict[str, str], rev: str) -> Callable[[str], str | None]:
+        linked = repo.links(root, rev)   # a symlink reads as its target's name: never followed
+        return lambda d: None if d in linked else got.get(d)
+    at_head = where.narrow(docs, reader(texts, head), sel.where)
     base_tracked = repo.tracked(root, base)
     base_docs, _ = audit.select(root, base_tracked, sel, rev=base)
-    at_base = where.narrow(base_docs, repo.read_many(root, base_docs, base).get, sel.where)
+    at_base = where.narrow(base_docs, reader(repo.read_many(root, base_docs, base), base), sel.where)
     moved = repo.renamed(root, base, head)
     here = set(docs)
     chosen = set(at_head.docs) | {d for b in at_base.docs if (d := moved.get(b, b)) in here}
@@ -144,6 +148,8 @@ def run(root: Path, base: str, head: str, sel: scope.Scope) -> CheckResult:
         chosen, at_base = select_both(root, base, head, sel, docs, texts)
         docs = chosen.docs
         emptied = not docs and not chosen.doubt and bool(at_base.docs)
+        if not docs:   # nothing to read: the caller judges the empty selection without the walk
+            return CheckResult(root, base, head, [], [], left_out, scope.unread(tracked, sel), chosen, emptied)
     found: list[mentions_mod.Mention] = []
     for doc in docs:
         if doc in texts:

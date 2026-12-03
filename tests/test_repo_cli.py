@@ -428,6 +428,12 @@ class WhereTest(TempRepo):
         _, _, err = self.gage("audit", "--all", "--history", "--exclude", "docs/odd.md", "--exclude", "CHANGELOG.md",
                               "--where", "category=notes")
         self.assertIn("scope leaves it out (--exclude: 1)", err)
+        _, _, err = self.gage("audit", "--all", "--history", "--only", "docs/*", "--exclude", "docs/odd.md",
+                              "--where", "category=notes")
+        self.assertIn("scope leaves it out (--only: 1)", err)
+        self.commit({"vendor/lib/README.md": "---\ncategory: vendored\n---\nHi.\n"})
+        _, _, err = self.gage("audit", "--all", "--exclude", "docs/odd.md", "--where", "category=vendored")
+        self.assertIn("scope leaves it out (third-party: 1)", err)
         code, _, err = self.gage("scope", "--where", "kind=x")
         self.assertEqual((code, "no doc in scope has kind" in err), (2, True))
         code, out, err = self.gage("audit", "--all", "--exclude", "docs/odd.md", "--where", "category=nope", "--allow-empty")
@@ -514,6 +520,66 @@ class WhereCheckTest(TempRepo):
         self.commit({"docs/guide.md": "---\ncategory: guides\n---\nHello.\n"})
         code, got, _ = self.check("HEAD~1..HEAD", "--where", "category=helpers")
         self.assertEqual((code, got["selection"]["doubt"][0]["why"][:12]), (1, "at the base:"))
+
+    def test_a_staged_rename_and_recategorise_is_followed(self) -> None:
+        git(self.root, "mv", "docs/help.md", "docs/moved.md")
+        (self.root / "a.py").write_text("x = 1\n", encoding="utf-8")
+        (self.root / "docs/moved.md").write_text("---\ncategory: guides\n---\nUse `old_name`.\n", encoding="utf-8")
+        git(self.root, "add", "-A")
+        # A later unstaged edit must not change what the staged check sees.
+        (self.root / "docs/moved.md").write_text("gone\n", encoding="utf-8")
+        self.assertEqual(self.flagged("--where", "category=helpers"), (1, {"docs/moved.md"}))
+
+    def test_renames_past_gits_rename_limit_are_still_followed(self) -> None:
+        self.commit({"docs/s.md": "---\ncategory: helpers\n---\nStill here.\n",
+                     **{f"o{n}.txt": f"other file {n}\n" * 20 for n in range(3)}})
+        git(self.root, "config", "diff.renameLimit", "1")
+        for n in range(3):
+            git(self.root, "mv", f"o{n}.txt", f"p{n}.txt")
+        git(self.root, "mv", "docs/help.md", "docs/moved.md")
+        # Each rename also edits its file: git pairs exact renames before the limit applies.
+        self.commit({"a.py": "x = 1\n", **{f"p{n}.txt": f"other file {n}\n" * 20 + "edited\n" for n in range(3)},
+                     "docs/moved.md": "---\ncategory: guides\n---\nUse `old_name`.\n"})
+        self.assertEqual(self.flagged("HEAD~1..HEAD", "--where", "category=helpers"), (1, {"docs/moved.md"}))
+
+    def test_a_doc_judged_at_the_head_is_not_in_doubt_for_its_base(self) -> None:
+        self.commit({"docs/guide.md": "---\ncategory:\n  name: guides\n---\nHello.\n"})
+        self.commit({"docs/guide.md": "---\ncategory: helpers\n---\nHello.\n"})
+        code, got, _ = self.check("HEAD~1..HEAD", "--where", "category=helpers")
+        self.assertEqual((code, got["selection"]["doubt"], got["selection"]["selected"]), (0, [], 2))
+
+    def test_doubt_is_not_also_an_emptied_selection(self) -> None:
+        self.commit({"docs/help.md": None, "docs/guide.md": "---\ncategory:\n  name: guides\n---\nHello.\n"})
+        code, got, _ = self.check("HEAD~1..HEAD", "--where", "category=helpers")
+        self.assertEqual((code, got["emptied"], len(got["selection"]["doubt"])), (1, False, 1))
+
+    def test_ignoring_the_last_selected_doc_empties_the_selection(self) -> None:
+        # The base is read with the base's attributes, so the change that ignores the doc is caught.
+        self.commit({".gitattributes": "docs/help.md gage-ignore\n"})
+        code, got, _ = self.check("HEAD~1..HEAD", "--where", "category=helpers")
+        self.assertEqual((code, got["emptied"]), (1, True))
+
+    def test_a_symlinked_doc_is_in_doubt_never_followed(self) -> None:
+        (self.root / "docs" / "link.md").symlink_to("help.md")
+        self.commit({"docs/guide.md": "---\ncategory: guides\n---\nHi.\n"})
+        code, got, _ = self.check("HEAD~1..HEAD", "--where", "category=helpers")
+        self.assertEqual((code, [d["doc"] for d in got["selection"]["doubt"]]), (1, ["docs/link.md"]))
+
+    def test_a_first_commit_and_a_merge_base_range(self) -> None:
+        other = tempfile.TemporaryDirectory()
+        self.addCleanup(other.cleanup)
+        fresh = Path(other.name)
+        git(fresh, "init", "-q", "-b", "main")
+        (fresh / "a.md").write_text("---\ncategory: helpers\n---\nHi.\n", encoding="utf-8")
+        git(fresh, "add", "-A")
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = cli.main(["check", "--where", "category=helpers", "--json", "--root", str(fresh)])
+        self.assertEqual((code, json.loads(out.getvalue())["selection"]["selected"]), (0, 1))
+        git(self.root, "checkout", "-q", "-b", "topic")
+        self.commit({"a.py": "x = 1\n"})
+        self.assertEqual(self.flagged("main...topic", "--where", "category=helpers"), (1, {"docs/help.md"}))
+        self.assertEqual(self.check("main...topic", "--allow-empty")[0], 2)
 
     def test_staged_work_reads_the_index(self) -> None:
         (self.root / "a.py").write_text("x = 1\n", encoding="utf-8")
