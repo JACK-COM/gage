@@ -34,6 +34,14 @@ BARE_FILES = frozenset(["Makefile", "Dockerfile", "Gemfile", "Rakefile", "Procfi
 TLDS = frozenset(["com", "org", "net", "io", "dev", "ai", "app", "co", "uk", "us", "edu", "gov", "info", "biz", "me",
                   "eu", "de", "fr", "jp", "cn", "ru", "nl", "au", "br", "cz", "kr", "tw", "nz"])
 
+# A version, never a name: `v1_2`, `py3_11`, `v8.x`, `v3.beta`. A real name may hold digits
+# (`api_v1`, `release_2_0`, `v2_x`), so only a version head followed by version parts
+# qualifies, and an `x` wildcard only after a dot.
+VERSION = re.compile(r"(?:v|py|python)\d+(?:[._]\d+|\.x|[._](?:alpha|beta|rc|dev)\d*)*", re.IGNORECASE)
+# A product name in prose (`iPhone`, `gRPC`, `macOS`): a lowercase head of one or two letters
+# before a capital, or a word ending in OS. Prose under --noisy only: in backticks `xPos` is
+# as likely code, and a removed one is real drift.
+PRODUCT_WORD = re.compile(r"[a-z]{1,2}[A-Z]\w*|[a-z]+OS")
 IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
 NAME = re.compile(rf"^{IDENT}(?:(?:\.|::|#){IDENT})*(?:\(\))?$")
 SEGMENT_SPLIT = re.compile(r"\.|::|#")
@@ -114,6 +122,8 @@ def code_shaped(name: str) -> bool:
     """A name worth judging: qualified, snake_case, camelCase, PascalCase, or a call."""
     core = name.removesuffix("()")
     parts = SEGMENT_SPLIT.split(core)
+    if VERSION.fullmatch(core) or all(len(p) == 1 for p in parts):
+        return False  # a version (`v1_2`), or an abbreviation or placeholder (`e.g`, `x.y`)
     if len(parts) > 1:
         return parts[-1].lower() not in TLDS
     if name.endswith("()"):
@@ -267,7 +277,7 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
         if noisy:
             prose = SPAN.sub(" ", LINKS.sub(" ", line))
             for tok in NOISY.finditer(prose):
-                if code_shaped(tok.group(0)):
+                if code_shaped(tok.group(0)) and not PRODUCT_WORD.fullmatch(tok.group(0).removesuffix("()")):
                     out.append(Mention(doc, n, tok.group(0), "name", noisy=True))
         if heading:
             flush()

@@ -17,7 +17,8 @@ from gagelib.model import Change, Facts  # noqa: E402
 
 class ClassifyTest(unittest.TestCase):
     def test_names(self) -> None:
-        for s in ("RetryPolicy.max_retries", "connectAccount", "backoff()", "Foo::bar", "max_retries", "os.path"):
+        for s in ("RetryPolicy.max_retries", "connectAccount", "backoff()", "Foo::bar", "max_retries", "os.path",
+                  "api_v1", "release_2_0", "os.x", "iPhone"):
             with self.subTest(s=s):
                 self.assertEqual(mentions.classify(s), "name")
 
@@ -29,7 +30,8 @@ class ClassifyTest(unittest.TestCase):
     def test_left_alone(self) -> None:
         for s in ("npm install", "true", "main", "HOME", "GITHUB_TOKEN", "https://x.io/a.py", "*.md",
                   "--flag", "3.11", "/etc/hosts", "<name>", "$HOME", "a=b", ".", "Node.js", "and/or",
-                  "true/false", "docs/guide", "example.com"):
+                  "true/false", "docs/guide", "example.com",
+                  "v1_2", "py3_11", "v8.x", "v3.beta", "e.g", "i.e", "x.y", "T.x"):
             with self.subTest(s=s):
                 self.assertIsNone(mentions.classify(s))
 
@@ -68,6 +70,11 @@ class FenceTest(unittest.TestCase):
         text = "Call retry_limit, see [docs](http://x.io/snake_case), `markedName`, example.com, camelThing.\n"
         noisy = {m.text for m in mentions.extract("a.md", text, noisy=True) if m.noisy}
         self.assertEqual(noisy, {"retry_limit", "camelThing"})
+
+    def test_noisy_skips_versions_abbreviations_and_product_names(self) -> None:
+        text = "On iPhone and macOS, e.g. over gRPC or mTLS, py3_11 and v1_2 call getData and ios_bridge.\n"
+        noisy = {m.text for m in mentions.extract("a.md", text, noisy=True) if m.noisy}
+        self.assertEqual(noisy, {"getData", "ios_bridge"})
 
     def test_segments(self) -> None:
         m = mentions.Mention("a.md", 1, "RetryPolicy.backoff()", "name")
