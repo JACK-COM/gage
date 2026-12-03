@@ -1,0 +1,41 @@
+# Backtest gates
+
+Release gates that run Gage against real repositories at pinned commits. They need the network on first use and take minutes, so they stay out of the unit suite: nothing here matches `test*.py`, and `python3 -m unittest discover -s tests` never imports it. They need bash 4 or later, git and python3; on macOS that means Homebrew's bash ahead of `/bin/bash` on the PATH.
+
+Each script clones its corpora into `${XDG_CACHE_HOME:-~/.cache}/gage-backtest`, or into `GAGE_BACKTEST_CACHE` when set, and checks every commit in a throwaway worktree. The clones are full, because the removal walk reads every patch in history.
+
+A Gage command is given as one string, `gage` by default. A relative script path such as `"python3 src/gage/gage.py"` is resolved against the directory you run from, so one run can test the installed release and another the work tree. Paths holding spaces are not supported.
+
+## rst-controls.sh `[gage]`
+
+Five commits in requests and urllib3. Four removed a name their reStructuredText docs still used, and must block at the expected doc lines; one must not block. One positive rebuilds its commit without the doc half, so the docs that commit fixed are stale again. The negative passes only on exit 0 with Gage's all-clear line, after reading at least one doc, so a crash cannot pass it. Run it before any change to rst or Sphinx reading.
+
+## django-controls.sh `[gage]`
+
+Django's docs are `.txt`, read through `docs/conf.py`'s `source_suffix`.
+
+- A code-only rebuild of the commit that removed `get_storage_class()` must block three lines of `storage.txt`. It must not block the removal note on line 41.
+- An audit at a pinned revision must read at least 250 docs and date at least one finding. Otherwise the negatives below are not run and the gate fails.
+- No finding may date to a docs-only commit.
+- `sql.txt` defines `dictfetchall` itself, so its mentions of it are not drift.
+- `deprecation.txt` is read as history.
+
+## walk-equivalence.sh `"<gage A>" "<gage B>" [corpus ...]`
+
+Passes only when both builds give byte-identical `audit --all --json --unknown` output, and build A dates at least one finding. The corpora are Tempo, Vite, Django, urllib3 and a synthetic repository unless you name some. Run it before any change to the removal walk.
+
+`walk-synth.sh DIR` builds the synthetic repository fresh on every run. It holds the cases a reordered or chunked walk could date wrongly:
+
+- a name removed in two far-apart commits;
+- a name removed, re-added and removed again;
+- a data file renamed and edited in one commit;
+- a removal on a merged side branch;
+- a name never in the code.
+
+Build A must also match the recorded dates, so two builds wrong in the same way still fail.
+
+`walk-equivalence.sh --selfcheck "python3 src/gage/gage.py"` proves the gate can fail. It runs the two deliberately broken builds in `mutants.py`, one dating every name to its oldest removal and one walking without rename detection. Each must be reported as differing or misdating; a mutant that merely crashes fails the self-check. A must also pass against itself.
+
+## Adding a control
+
+Pin a full 40-character commit hash, never a branch; `corpus` refuses anything else. State what the control proves in a comment beside it. Give every negative a precondition that fails when the run reads nothing.
