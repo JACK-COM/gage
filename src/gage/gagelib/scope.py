@@ -44,6 +44,11 @@ NOT_CODE_GLOBS: list[str] = DOC_GLOBS + list(THIRD_PARTY_GLOBS) + list(RENDERED_
 _RST_DIRS: dict[str, tuple[str, ...]] = {}    # Sphinx directory -> extra suffixes read as rst
 _OTHER_DIRS: dict[str, tuple[str, ...]] = {}  # Sphinx directory -> suffixes another parser reads
 _EXCLUDE_RES: dict[str, tuple[re.Pattern[str], ...]] = {}  # Sphinx directory -> its `exclude_patterns`, compiled
+# A Locket store's answer for one run (`configure_locket`): tracked Markdown docs its corpus
+# leaves out, and its ledgers. A path absent from both is judged by the rules below, so a
+# directory probe (`memory/x.md`) never reads as left out.
+_LOCKET_OUT: set[str] = set()
+_LOCKET_LEDGERS: set[str] = set()
 # Files a Sphinx directory holds under a source suffix that are never sources: a project's
 # `requirements.txt` or `LICENSE.txt` beside a root conf.py reading `.txt`.
 NOT_SOURCES = re.compile(r"(requirements|constraints|license|licence|copying|notice|authors|cmakelists|robots)"
@@ -70,6 +75,19 @@ def configure(rst: dict[str, tuple[str, ...]], other: dict[str, tuple[str, ...]]
     extra = [f"{d}/**/*{s}" if d else f"**/*{s}" for d, sufs in rst.items() for s in sufs]
     DOC_GLOBS[:] = [*_BASE_DOC_GLOBS, *extra]
     NOT_CODE_GLOBS[:] = [*DOC_GLOBS, *THIRD_PARTY_GLOBS, *RENDERED_DOC_GLOBS, *PROSE_SOURCE_GLOBS, *confs]
+
+
+def configure_locket(roles: dict[str, str] | None, tracked: list[str]) -> tuple[int, int]:
+    """Set one run's Locket rules from `locket roles` (None where no store is here): a
+    tracked `.md` doc the store does not read is left out as ignored, and a ledger is
+    history. Returns (ledgers, docs left out), for the note a run prints."""
+    _LOCKET_OUT.clear()
+    _LOCKET_LEDGERS.clear()
+    if roles is None:
+        return 0, 0
+    _LOCKET_LEDGERS.update(p for p, r in roles.items() if r == "ledger")
+    _LOCKET_OUT.update(t for t in tracked if t.endswith(".md") and t not in roles)
+    return len(_LOCKET_LEDGERS), len(_LOCKET_OUT)
 
 
 def _under_dir(path: str, d: str) -> bool:
@@ -230,10 +248,14 @@ def place(path: str, attrs: dict[str, str] | None = None) -> Verdict:
         return Verdict("not-doc", "not Markdown, MDX or reStructuredText")
     if a.get("gage-ignore") == "set":
         return Verdict("ignored", "the gage-ignore attribute is set")
+    if a.get("gage-ignore") != "unset" and path in _LOCKET_OUT:
+        return Verdict("ignored", "Locket: outside the store's corpus (`locket roles`); -gage-ignore reads it")
     if a.get("gage-ignore") != "unset" and third_party(path):
         return Verdict("third-party", "built-in: a vendored directory; -gage-ignore reads it")
     if a.get("gage-history") == "set":
         return Verdict("history", "the gage-history attribute is set")
+    if a.get("gage-history") != "unset" and path in _LOCKET_LEDGERS:
+        return Verdict("history", "Locket: a ledger, which appends dated entries; -gage-history reads it")
     if a.get("gage-history") != "unset" and history(path):
         return Verdict("history", f"built-in: {history_rule(path)}; -gage-history reads it")
     if third_party(path):

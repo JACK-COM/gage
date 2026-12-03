@@ -8,7 +8,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import mentions as mentions_mod
-from . import repo, resolve, scope, sphinx
+from . import locketroles, repo, resolve, scope, sphinx
 from .mentions import Mention
 from .model import Change, Facts
 
@@ -162,7 +162,13 @@ def configure(root: Path, tracked: list[str], rev: str | None, quiet: bool = Fal
         texts = repo.read_many(root, confs, rev) if confs else {}
     rules = sphinx.rules(texts, scope.DOC_SUFFIXES)
     scope.configure(rules.rst, rules.other, tuple(rules.confs), rules.excludes)
-    for note in [] if quiet else rules.notes:
+    roles, locket_note = locketroles.roles(root)
+    ledgers, left_out = scope.configure_locket(roles, tracked)
+    notes = [*rules.notes, *([locket_note] if locket_note else [])]
+    if roles is not None and (ledgers or left_out):
+        notes.append(f"Locket store: {ledgers} ledger{'s' * (ledgers != 1)} read as history, "
+                     f"{left_out} doc{'s' * (left_out != 1)} outside its corpus left out (`gage scope` explains)")
+    for note in [] if quiet else notes:
         print(f"gage: {note}", file=sys.stderr)
 
 
