@@ -92,6 +92,11 @@ class Fields:
         text = 'def f(a):\n    """Args:\n        a: kept\n    Returns:\n        r: a value\n    """\n'
         self.assertEqual(stale({"m.py": text}), set())
 
+    def test_examples_and_wrapped_lines_name_no_parameter(self) -> None:
+        text = ('def f(a):\n    """Use it so::\n\n        :param zzz: inside a literal block\n\n'
+                '    Args:\n        a: see https://example.com/a\n        https://example.com/b: a wrapped URL\n    """\n')
+        self.assertEqual(stale({"m.py": text}), set())
+
     def test_unparseable_python_is_skipped(self) -> None:
         self.assertEqual(stale({"m.py": "def f(:\n"}), set())
 
@@ -125,6 +130,35 @@ const h = async (a) => a;
 function m(a, /** @internal */ staticImportedUrls) {}
 '''
         self.assertEqual(stale({"b.ts": text}), {("f", "gone_t"), ("h", "gone_arrow")})
+
+    def test_brackets_in_defaults_and_comparisons_split_nothing(self) -> None:
+        cases = {
+            "q.ts": "/** @param b kept */\nfunction f(a = ')', b = 1) {}\n",
+            "t.ts": "/** @param b kept */\nfunction f(a = `)`, b = 1) {}\n",
+            "lt.ts": "/** @param b kept */\nfunction f(a = '<', b = 1) {}\n",
+            "br.ts": "/** @param b kept */\nfunction f(a = '{', b = 1) {}\n",
+            "cmp.ts": "/** @param b kept */\nfunction f(a = x < y, b = 1) {}\n",
+            "cb.ts": "/** @param b kept */\nfunction f(cb: (x: number) => void, b = 1) {}\n",
+            "k.kt": '/** @param b kept */\nfun f(a: String = ")", b: Int = 1) = a\n',
+            "ann.kt": '/** @param b kept */\nfun f(@Named("x,y") a: Int, b: Int) = a\n',
+            "s.swift": '/// - Parameter b: kept\nfunc f(a: String = ")", b: Bool = 1 < 2) {}\n',
+            "r.rb": "# @param b kept\ndef f(a = ')', b = 1)\nend\n",
+            "h.rb": "# @param b kept\ndef f(a = '#', b = 1)\nend\n",
+        }
+        for path, text in cases.items():
+            with self.subTest(path=path):
+                self.assertEqual(stale({path: text}), set())
+
+    def test_forwarding_and_structural_jsdoc_are_left_out(self) -> None:
+        self.assertEqual(stale({"f.rb": "# @param b through ...\ndef f(...)\n  g(...)\nend\n"}), set())
+        text = ("/**\n * @overload\n * @param z another overload\n */\n/** @param y the other */\nfunction f(a, y) {}\n\n"
+                "/**\n * @callback Cb\n * @param zzz the callback's\n */\nfunction g(a) {}\n\n"
+                "// @param line_comment a line comment is no JSDoc\nfunction h(a) {}\n\n"
+                "/** @param b read from the type, not the list */\nconst k: (a: number) => void = (a, b) => {}\n")
+        self.assertEqual(stale({"o.js": text}), set())
+
+    def test_ruby_without_parentheses(self) -> None:
+        self.assertEqual(stale({"n.rb": "# @param a kept\n# @param gone old\ndef f a, &blk\nend\n"}), {("f", "gone")})
 
     def test_overloads_are_left_out(self) -> None:
         text = '''/** @param b only in the second */

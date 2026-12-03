@@ -55,7 +55,7 @@ def stale(files: dict[str, str]) -> list[Stale]:
 # Sphinx fields: `:param x:`, `:param int x:`, `:arg x:`. `:keyword:` documents what **kwargs takes.
 _SPHINX = re.compile(r"^\s*:(?:param|parameter|arg|argument)\s+(?:[^:]*\s)?\**([A-Za-z_]\w*)\s*:")
 _GOOGLE_HEAD = re.compile(r"^(\s*)(?:Args|Arguments|Parameters|Params):\s*$")
-_GOOGLE_ITEM = re.compile(r"^\**([A-Za-z_]\w*)\s*(?:\([^)]*\))?\s*:")
+_GOOGLE_ITEM = re.compile(r"^\**([A-Za-z_]\w*)\s*(?:\([^)]*\))?\s*:(?!//)")
 _SECTION = re.compile(r"^[A-Z][A-Za-z ]*:\s*$")  # the next Google section: `Returns:`, `Raises:`
 _NUMPY_HEAD = re.compile(r"^(\s*)Parameters\s*$")
 _DASHES = re.compile(r"^\s*-{3,}\s*$")
@@ -104,6 +104,17 @@ def _python_doc_params(doc: str) -> list[tuple[int, str]]:
     # the first line carries no indentation of its own.
     margin = min((len(x) - len(x.lstrip()) for x in lines[1:] if x.strip()), default=0)
     lines = [lines[0].strip(), *(x[margin:] for x in lines[1:])]
+    # A literal block (a line ending `::`, then deeper lines) is an example: blank it,
+    # keeping its lines so offsets stay true.
+    block: int | None = None
+    for k, x in enumerate(lines):
+        indent = len(x) - len(x.lstrip())
+        if block is not None and x.strip() and indent <= block:
+            block = None
+        if block is not None:
+            lines[k] = ""
+        elif x.rstrip().endswith("::"):
+            block = indent
     out: list[tuple[int, str]] = []
     i = 0
     while i < len(lines):
@@ -168,7 +179,7 @@ _ANNOTATION = re.compile(r"@[\w.]+(?:\([^)]*\))?\s*")
 # assignment or property of a function (`= async (`, `: function (`). Anything else, a
 # class's body or an arrow's bare parameter, holds a parenthesis that is not the list.
 _NO_LEAD = re.compile(r"^\s*$")
-_JS_LEAD = re.compile(r"^\s*(?:[:=]\s*(?:async\s+)?(?:function\b\s*\*?\s*)?)?$")
+_JS_LEAD = re.compile(r"^\s*(?:=\s*(?:async\s+)?(?:function\b\s*\*?\s*)?|:\s*(?:async\s+)?function\b\s*\*?\s*)?$")
 
 
 def _structured(files: dict[str, str]) -> list[Stale]:
@@ -184,7 +195,7 @@ def _structured(files: dict[str, str]) -> list[Stale]:
         lang = structure.language_of(d.path)
         if lang not in _DOC_PARAM or counts[(d.path, d.name)] > 1:
             continue
-        doc = _doc_above(blocks.get(d.path, []), d.start)
+        doc = _doc_above(lang, blocks.get(d.path, []), d.start)
         if doc is None:
             continue
         lines = files[d.path].split("\n")
@@ -201,16 +212,28 @@ def _structured(files: dict[str, str]) -> list[Stale]:
     return out
 
 
-def _doc_above(blocks: list[tuple[int, int, str]], start: int) -> tuple[int, str] | None:
-    """The doc comment ending on the line above `start`, joined with the comment lines
-    directly above it (Swift's `///` lines are one block each)."""
-    by_last = {last: (first, text) for first, last, text in blocks}
+# Each language's doc comment, and whether it runs as one comment per line (`///`, `#`),
+# so the lines above join it. A plain `//` or `/* */` comment is no doc.
+_DOC_FORM = {"javascript": ("/**", False), "typescript": ("/**", False), "tsx": ("/**", False),
+             "kotlin": ("/**", False), "swift": ("///", True), "ruby": ("#", True)}
+# A JSDoc block that documents something other than the function beneath it.
+_ELSEWHERE = re.compile(r"@(?:overload|callback|typedef|function|func|method|name|type)\b")
+
+
+def _doc_above(lang: str, blocks: list[tuple[int, int, str]], start: int) -> tuple[int, str] | None:
+    """The doc comment ending on the line above `start`, in the language's doc form;
+    line-per-comment forms join the doc lines directly above."""
+    form, joined = _DOC_FORM[lang]
+    by_last = {last: (first, text) for first, last, text in blocks
+               if text.lstrip().startswith(form) or (lang == "swift" and text.lstrip().startswith("/**"))}
     if start - 1 not in by_last:
         return None
     first, text = by_last[start - 1]
-    while first - 1 in by_last:
+    while joined and first - 1 in by_last:
         above_first, above = by_last[first - 1]
         first, text = above_first, above + "\n" + text
+    if _ELSEWHERE.search(text) and lang in ("javascript", "typescript", "tsx"):
+        return None
     return first, text
 
 
@@ -240,6 +263,7 @@ def _taken(lang: str, sig: str, name: str) -> set[str] | None:
     """The names the signature in `sig` (starting at a definition of `name`) takes, its
     generic parameters among them; None when it has no parameter list Gage can read, or
     one that may take names it never spells."""
+    sig = _mask(sig, lang)
     at = re.search(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])", sig)
     if not at:
         return None
@@ -253,8 +277,6 @@ def _taken(lang: str, sig: str, name: str) -> set[str] | None:
             return None
         taken |= {m.group(0) for m in re.finditer(_IDENT, generic) if m.group(0)[:1].isupper()}
         rest = rest[length:].lstrip()
-    if lang == "swift":
-        rest = rest.lstrip("?!")  # init?( and init!(
     paren = rest.find("(")
     lead = rest[:paren] if paren >= 0 else ""
     if lang == "ruby" and (paren < 0 or lead.strip()):
@@ -266,15 +288,13 @@ def _taken(lang: str, sig: str, name: str) -> set[str] | None:
         if inside is None:
             return None
         body = inside
-    # A comment inside the list (`/** @internal */ name?`) is no parameter.
-    body = re.sub(r"#[^\n]*" if lang == "ruby" else r"/\*.*?\*/|//[^\n]*", " ", body, flags=re.DOTALL)
     for piece in _split(body):
         piece = _MODIFIERS.sub("", _ANNOTATION.sub("", piece).strip())
         if not piece:
             continue
         if lang == "ruby":
-            if piece.startswith("*"):
-                return None  # *rest or **options
+            if piece.startswith(("*", "...")):
+                return None  # *rest, **options or forwarding
             piece = piece.lstrip("&")
         elif piece[0] in "{[" or piece.startswith(("...", "*", "&")):
             return None
@@ -286,6 +306,40 @@ def _taken(lang: str, sig: str, name: str) -> set[str] | None:
         if m:
             taken.add(m.group(0))
     return taken
+
+
+def _mask(text: str, lang: str) -> str:
+    """`text` with the inside of every string and comment blanked, newlines kept, so a
+    bracket, comma or `#` in a default value (`a = ')'`) or a comment shapes nothing."""
+    out = list(text)
+    line_comment = "#" if lang == "ruby" else "//"
+    i, n = 0, len(text)
+
+    def blank(a: int, b: int) -> None:
+        for k in range(a, b):
+            if out[k] != "\n":
+                out[k] = " "
+    while i < n:
+        ch = text[i]
+        if lang != "ruby" and text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            end = n if end < 0 else end + 2
+            blank(i, end)
+            i = end
+        elif text.startswith(line_comment, i):
+            end = text.find("\n", i)
+            end = n if end < 0 else end
+            blank(i, end)
+            i = end
+        elif ch in "'\"`":
+            j = i + 1
+            while j < n and text[j] != ch and text[j] != "\n":
+                j += 2 if text[j] == "\\" else 1
+            blank(i + 1, min(j, n))
+            i = j + 1
+        else:
+            i += 1
+    return "".join(out)
 
 
 def _balanced(text: str, open_: str, close: str) -> tuple[str | None, int]:
@@ -303,14 +357,19 @@ def _balanced(text: str, open_: str, close: str) -> tuple[str | None, int]:
 
 
 def _split(body: str) -> list[str]:
-    """`body` split at its top-level commas."""
-    out, depth, start = [], 0, 0
+    """`body` split at its top-level commas. A `<` opens a generic only straight after a
+    name (`Map<K, V>`); with a space before it (`a = x < y`) it compares."""
+    out, depth, angle, start = [], 0, 0, 0
     for i, ch in enumerate(body):
-        if ch in "([{<":
+        if ch in "([{":
             depth += 1
-        elif ch in ")]}" or (ch == ">" and not (i and body[i - 1] in "=-")):
+        elif ch in ")]}":
             depth -= 1
-        elif ch == "," and depth == 0:
+        elif ch == "<" and i and (body[i - 1].isalnum() or body[i - 1] in "_$"):
+            angle += 1
+        elif ch == ">" and angle and not body[i - 1] in "=-":
+            angle -= 1
+        elif ch == "," and depth == 0 and angle == 0:
             out.append(body[start:i])
             start = i + 1
     out.append(body[start:])
