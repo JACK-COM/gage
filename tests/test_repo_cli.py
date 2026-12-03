@@ -17,7 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "gage"))
 
-from gagelib import attrfile, cli, cliutil, fixture, locketroles, repo, resolve, scope, scopecmd, structure, suspects  # noqa: E402
+from gagelib import attrfile, cli, cliutil, fixture, history, locketroles, repo, resolve, scope, scopecmd, structure, suspects  # noqa: E402
 
 
 def git(root: Path, *args: str) -> None:
@@ -58,20 +58,20 @@ class RepoTest(TempRepo):
     def test_removal_of_a_line_starting_with_dashes(self) -> None:
         self.commit({"q.sql": "-- comment gone_word\nselect 1;\n"})
         self.commit({"q.sql": "select 1;\n"})
-        self.assertIn("gone_word", repo.removals(self.root, {"gone_word"}, exclude=()))
+        self.assertIn("gone_word", history.removals(self.root, {"gone_word"}, exclude=()))
 
     def test_removals_across_chunks(self) -> None:
         words = [f"w_{i:04d}" for i in range(400)]
         self.commit({"a.py": "\n".join(words) + "\n"})
         self.commit({"a.py": "\n"})
-        self.assertEqual(set(repo.removals(self.root, words, exclude=())), set(words))
+        self.assertEqual(set(history.removals(self.root, words, exclude=())), set(words))
 
     def test_attribute_marked_files_never_date_drift(self) -> None:
         """Both spellings GitHub reads: bare `linguist-vendored` here, `=true` in the fixture."""
         self.commit({".gitattributes": "lib/** linguist-vendored\n", "lib/x.js": "vendored_name = 1\n",
                      "own.py": "own_name = 1\n"})
         self.commit({"lib/x.js": "\n", "own.py": "\n"})
-        self.assertEqual(set(repo.removals(self.root, {"vendored_name", "own_name"}, exclude=())), {"own_name"})
+        self.assertEqual(set(history.removals(self.root, {"vendored_name", "own_name"}, exclude=())), {"own_name"})
 
     def test_a_data_file_deleted_whole_removes_no_name(self) -> None:
         self.commit({"state/run.json": '{"work_shape": "skeletal_build"}\n', "conf.yaml": "kept_key: 1\ndropped_key: 2\n",
@@ -82,7 +82,7 @@ class RepoTest(TempRepo):
                      "sub/CMakeLists.txt": None, "pair.json": None, "z.py": "other = 2\n"})
         words = {"skeletal_build", "dropped_key", "old_func", "txt_word", "cmake_target", "shared_w"}
         # a code edit in the same commit as a data deletion still dates the name
-        self.assertEqual(set(repo.removals(self.root, words, exclude=())),
+        self.assertEqual(set(history.removals(self.root, words, exclude=())),
                          {"dropped_key", "old_func", "cmake_target", "shared_w"})
 
     def test_a_move_into_vendored_code_dates_no_drift(self) -> None:
@@ -96,7 +96,7 @@ class RepoTest(TempRepo):
                     "move x into vendor, delete y")
         move = git_out(self.root, "rev-parse", "HEAD")
         self.commit({"vendor/x.py": "def other():\n    pass\n"}, "vendor bump")
-        dated = repo.removals(self.root, {"moved_name", "gone_name"}, exclude=())
+        dated = history.removals(self.root, {"moved_name", "gone_name"}, exclude=())
         self.assertEqual(dated["moved_name"].sha, move)
         self.assertTrue(dated["moved_name"].vendored)
         self.assertFalse(dated["gone_name"].vendored)
@@ -113,7 +113,7 @@ class RepoTest(TempRepo):
         self.commit({"a.py": "twice = 2\n"}, "back")
         self.commit({"a.py": "\n"}, "second removal")
         newest = git_out(self.root, "rev-parse", "HEAD")
-        found = repo.removals(self.root, {"twice", "never_here"}, exclude=())
+        found = history.removals(self.root, {"twice", "never_here"}, exclude=())
         self.assertEqual(found["twice"].sha, newest)
         self.assertNotIn("never_here", found)
 
@@ -122,13 +122,13 @@ class RepoTest(TempRepo):
         self.commit({"a.py": "\n", "b.py": "\n"})
         with warnings.catch_warnings():
             warnings.simplefilter("error", ResourceWarning)
-            found = repo.removals(self.root, {"old_a", "old_b"}, exclude=())
+            found = history.removals(self.root, {"old_a", "old_b"}, exclude=())
         self.assertEqual(set(found), {"old_a", "old_b"})
 
     def test_no_words_runs_no_git(self) -> None:
         self.commit({"a.py": "x = 1\n"})
         with mock.patch.object(repo, "_stream") as stream:
-            self.assertEqual(repo.removals(self.root, set(), exclude=()), {})
+            self.assertEqual(history.removals(self.root, set(), exclude=()), {})
         stream.assert_not_called()
 
     def test_long_names_stay_inside_the_pattern_limit(self) -> None:
@@ -141,7 +141,7 @@ class RepoTest(TempRepo):
         self.commit({"café.py": "x = 1\n"})
         git(self.root, "mv", "café.py", "cafe2.py")
         git(self.root, "commit", "-q", "-m", "mv")
-        rows = repo.path_changes(self.root)
+        rows = history.path_changes(self.root)
         self.assertEqual([(old, c.renamed_to) for old, c in rows], [("café.py", "cafe2.py")])
 
     def test_overlapping_patterns_are_all_found(self) -> None:
@@ -1246,14 +1246,14 @@ class RuntimeBuiltTest(TempRepo):
             live = [w for i, w in enumerate(words) if (n // (i + 1)) % 2 == 0]
             self.commit({"app/x.py": "".join(f"{w} = 1\n" for w in live) + f"step = {n}\n"}, f"c{n}")
         self.commit({"app/x.py": "step = 99\n"}, "last")
-        serial = repo.removals(self.root, words, [], None)
-        saved = (repo.SERIAL_FIRST, repo.MIN_CHUNK, repo.MAX_WALKERS)
+        serial = history.removals(self.root, words, [], None)
+        saved = (history.SERIAL_FIRST, history.MIN_CHUNK, history.MAX_WALKERS)
         try:
             for first, chunk, walkers in ((1, 1, 8), (3, 2, 3), (5, 4, 16)):
-                repo.SERIAL_FIRST, repo.MIN_CHUNK, repo.MAX_WALKERS = first, chunk, walkers
-                self.assertEqual(repo.removals(self.root, words, [], None), serial, (first, chunk, walkers))
+                history.SERIAL_FIRST, history.MIN_CHUNK, history.MAX_WALKERS = first, chunk, walkers
+                self.assertEqual(history.removals(self.root, words, [], None), serial, (first, chunk, walkers))
         finally:
-            repo.SERIAL_FIRST, repo.MIN_CHUNK, repo.MAX_WALKERS = saved
+            history.SERIAL_FIRST, history.MIN_CHUNK, history.MAX_WALKERS = saved
         self.assertEqual(set(serial), set(words))
 
     def test_a_gitignored_nested_repository_is_named(self) -> None:

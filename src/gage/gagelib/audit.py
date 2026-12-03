@@ -11,6 +11,7 @@ from typing import NamedTuple
 
 from . import mentions as mentions_mod
 from . import frontmatter, locketroles, params, repo, resolve, scope, sphinx, structure, where
+from . import history as history_mod
 from . import suspects as suspects_mod
 from .mentions import Mention
 from .model import Change, Facts
@@ -151,21 +152,21 @@ def gather(root: Path, tracked: list[str], found: list[mentions_mod.Mention],
     for n in also:
         in_code |= repo.present(n.root, resolve.path_texts(found) - in_code, exclude=n.code_only, whole_word=False)
     subject = found if history_for is None else history_for
-    own = code_removals(root, repo.removals(root, resolve.words(subject) - present, exclude=OWN_CODE, rev=rev,
+    own = code_removals(root, history_mod.removals(root, resolve.words(subject) - present, exclude=OWN_CODE, rev=rev,
                                             limit=history_limit),
                         commented)
     removed = dict(own)
     theirs: list[tuple[Nested, dict[str, Change]]] = []
     for n in also:  # the commit is the other repository's own, so only its history may read it
         got = {k: n.mark(root, c) for k, c in
-               repo.removals(n.root, resolve.words(subject) - present - set(removed), exclude=n.own_code,
+               history_mod.removals(n.root, resolve.words(subject) - present - set(removed), exclude=n.own_code,
                              limit=history_limit).items()}
         removed |= got
         theirs.append((n, got))
     history = []
     if resolve.dead_paths(subject, tracked, in_code):
-        history = repo.path_changes(root, rev) + [(p, n.mark(root, c)) for n in also if n.outside
-                                                  for p, c in repo.path_changes(n.root)]
+        history = history_mod.path_changes(root, rev) + [(p, n.mark(root, c)) for n in also if n.outside
+                                                  for p, c in history_mod.path_changes(n.root)]
     # Names the code lacks, removed or never seen, may still be built at runtime from parts.
     never = resolve.words(subject) - present - set(removed)
     dead = [resolve.bare_path(m) for m in resolve.dead_paths(found, tracked, in_code)]
@@ -441,7 +442,7 @@ def shadowed(found: list[Mention], tracked: list[str], there: list[str], against
     if not cands:
         return []
     gone: dict[str, Change] = {}
-    for old, c in repo.path_changes(against):   # newest first, so the latest change wins
+    for old, c in history_mod.path_changes(against):   # newest first, so the latest change wins
         gone.setdefault(old, replace(c, repo=str(against)))
     out = []
     for m in cands:
