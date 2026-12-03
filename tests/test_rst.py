@@ -56,7 +56,7 @@ class ExtractTest(unittest.TestCase):
         self.assertEqual(got, {"old_call": True, "new_call": False})
 
     def test_a_present_tense_cue_needs_an_object_across_blanked_literals(self) -> None:
-        # Blanked literals keep a marker, so the object lookahead still sees a literal follow.
+        # A blanked literal keeps a marker, so `removes ``old_y``` still has an object.
         got = {t: noted for _, t, _, noted in read("``flush_x()`` removes stale entries.\n\nThis removes ``old_y``.\n")}
         self.assertEqual(got, {"flush_x()": False, "old_y": True})
 

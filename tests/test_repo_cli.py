@@ -659,7 +659,8 @@ class RuntimeBuiltTest(TempRepo):
         (self.root / "wt").mkdir()
         (self.root / "wt" / ".git").write_text("gitdir: /elsewhere\n")  # a linked worktree
         subprocess.run(["git", "init", "-q", str(self.root / "deep" / "a" / "b" / "c")], check=True)
-        self.assertEqual(repo.ignored_repositories(self.root), ["api/", "ws/proj/"])
+        subprocess.run(["git", "init", "-q", str(self.root / "deep" / "a" / "proj")], check=True)
+        self.assertEqual(repo.ignored_repositories(self.root), ["api/", "deep/a/proj/", "ws/proj/"])
 
     def test_nested_reads_nested_code_and_docs(self) -> None:
         self.commit({".gitignore": "/api/\n", "app.py": "def held():\n    pass\n", "docs/a.md": "ok\n"}, "one")
@@ -692,8 +693,9 @@ class RuntimeBuiltTest(TempRepo):
             out = io.StringIO()
             with redirect_stdout(out), redirect_stderr(io.StringIO()):
                 cli.main(["audit", "--all", "--plan", "--root", str(self.root), *extra])
-            return out.getvalue().split()[4]
-        self.assertEqual((plan(), plan("--nested")), ("2", "3"))
+            return out.getvalue()
+        self.assertEqual(plan(), f"gage audit would read 2 docs under {self.root.resolve()}\n")
+        self.assertEqual(plan("--nested"), f"gage audit would read 3 docs under {self.root.resolve()}\n")
 
     def test_nested_repositories_read_their_own_sphinx_suffixes(self) -> None:
         # The nested conf.py makes `.txt` a doc there, so its mention is not code presence,
