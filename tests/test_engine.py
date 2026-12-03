@@ -141,14 +141,18 @@ class RemovalSectionTest(unittest.TestCase):
         found = [(m.text, m.noted) for m in mentions.extract("a.md", text)]
         self.assertEqual(found, [("old_api", False), ("old_api", True), ("old_api", True), ("other_b", False),
                                  ("old_api", False)])
+        # `x` and `x()` are one name; an empty heading before carries nothing in.
+        text = "## A\n## `b_x()`\n\n`b_x()` is removed.\n\nUse `b_x` here; `c_y` too.\n"
+        self.assertEqual([(m.text, m.noted) for m in mentions.extract("a.md", text)],
+                         [("b_x()", False), ("b_x()", True), ("b_x", True), ("c_y", False)])
 
     def test_a_note_in_a_later_paragraph_never_reaches_back(self) -> None:
         text = "## Guide\n\nCall `x_one`.\n\n`x_one` is removed.\n\nThen `x_one` again.\n"
         self.assertEqual([m.noted for m in mentions.extract("a.md", text)], [False, True, False])
 
     def test_issue_numbers_a_paragraph_cites(self) -> None:
-        self.assertEqual(mentions.issue_numbers("See #1234, GH-56, bpo-0789, issue 42 and "
-                                                "https://github.com/o/r/pull/77, :ticket:`2448`. Not &#1234; a#99 or #7."),
+        self.assertEqual(mentions.issue_numbers("See #1234, GH-56, bpo-789, issue 42 and "
+                                                "https://github.com/o/r/pull/77, :ticket:`2448`. Not &#1234; a#99, #7, #00 or #0123."),
                          {"1234", "56", "789", "42", "77", "2448"})
         found = mentions.extract("a.md", "`x_one` went away\nin #314.\n\n`y_two` stays.\n")
         self.assertEqual([(m.text, m.issues) for m in found], [("x_one", {"314"}), ("y_two", frozenset())])

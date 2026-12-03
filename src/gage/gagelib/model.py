@@ -11,7 +11,9 @@ class Change:
     sha: str
     date: str
     renamed_to: str | None = None
-    repo: str | None = None  # the repository holding `sha`, when it is not the audited one
+    # The repository holding `sha` when it is not the audited one: a nested repository's
+    # directory under the root (`api`, `ws/api`), or an --against repository's absolute path.
+    repo: str | None = None
 
 
 @dataclass(frozen=True)

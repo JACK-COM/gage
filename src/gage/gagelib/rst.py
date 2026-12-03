@@ -122,7 +122,7 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
     section: int | None = None        # a removal section's level
     local: set[str] = set()           # names the doc's own examples define
     # A removal note can wrap, so notes are read a paragraph at a time: consecutive prose
-    # lines joined, a list item or a directive starting a new one.
+    # lines joined, with a blank or skipped line, a list item or a directive starting a new one.
     para: list[str] = []
     raw: list[str] = []                     # the same lines unblanked, for the issue numbers they cite
     marks: list[tuple[int, int, int]] = []  # (index in `out`, line in `para`, column)

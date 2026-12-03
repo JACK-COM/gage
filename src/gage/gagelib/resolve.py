@@ -19,19 +19,20 @@ DRIFTED = ("removed-name", "removed-path")
 # (`your_func`, `MyModel`), or a numbered generic (`app1`, `date2`). Live in the code, it is
 # live like any name; absent, it is the doc's example, and once in history it is shown for a
 # person to check, since a test's `foo` leaving the code dates nothing the doc claimed.
+# Narrow on purpose: a real name it matched (`get_bar`, `MySQLdb`, `db2`) would lose its block.
 PLACEHOLDER_NAME = re.compile(
-    r"[Ff]oo|[Bb]ar|[Bb]az|[Qq]ux|quux|spam|eggs|ham|foobar|FooBar|xyzzy"
-    r"|(?:your|my|some|example|foo|bar)_\w+|\w+_(?:foo|bar|baz)"
-    r"|(?:My|Your|Some|Example)[A-Z]\w*"
+    r"[Ff]oo|bar|baz|qux|quux|spam|eggs|foobar|FooBar|xyzzy"
+    r"|(?:your|my|example|foo)_\w+"
+    r"|(?:My|Your)[A-Z][a-z]\w*"
     r"|(?:app|model|field|date|user|item|value|obj|arg|param|name|key|table|file|func|thing|var|col|row"
-    r"|node|server|host|db|form|view|page|task|event|method|module|package|repo|project)[1-9]")
+    r"|node|server|host|form|view|page|task|event|method|project)[1-9]")
 
 
 @dataclass(frozen=True)
 class Finding:
     mention: Mention
     kind: str              # "removed-name", "removed-path", "generated-name", "foreign-name", "ambiguous-path",
-                           # "shadowed-path", "placeholder-name",
+                           # "placeholder-name", or "shadowed-path" (which audit.shadowed adds),
                            # "unknown-name", "unknown-own", "unknown-built", "unknown-in-tree" or
                            # "unknown-path"
     missing: str           # the segment or path the code lacks
@@ -268,10 +269,15 @@ def resolve(mentions: list[Mention], facts: Facts) -> list[Finding]:
         if not gone:
             continue
         drifted = next((s for s in gone if s in facts.removed), None)
-        if any(PLACEHOLDER_NAME.fullmatch(s) for s in gone):
+        # An example (`MyModel.save`, `app1.views`), unless a real removed name drifted
+        # inside it: `foo.real_gone()` is still drift.
+        example = PLACEHOLDER_NAME.fullmatch(m.segments[0]) or all(PLACEHOLDER_NAME.fullmatch(s) for s in gone)
+        real = next((s for s in gone if s in facts.removed and not PLACEHOLDER_NAME.fullmatch(s)), None)
+        if real is None and (example or drifted):   # only a placeholder left the code
             if drifted:
                 out.append(Finding(m, "placeholder-name", drifted, facts.removed[drifted]))
             continue
+        drifted = real or drifted
         if drifted and drifted in facts.built:
             out.append(Finding(m, "generated-name", drifted, facts.removed[drifted]))
         elif drifted and m.text in facts.foreign and not m.noted:

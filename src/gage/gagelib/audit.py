@@ -299,7 +299,8 @@ def run(root: Path, sel: scope.Scope, noisy: bool = False,
 def cites_its_change(roots: list[Path], findings: list[resolve.Finding]) -> list[resolve.Finding]:
     """Findings whose doc paragraph cites an issue number the dating commit's subject names,
     marked noted: the doc points at the change that removed the name, so it cites it on
-    purpose, and a person checks it rather than a gate blocking on it."""
+    purpose, and a person checks it rather than a gate blocking on it. Numbers match bare, so
+    a doc citing another tracker's `#100` beside a name a commit `(#100)` removed is noted too."""
     shas = {f.change.sha for f in findings if f.change and f.mention.issues}
     if not shas:
         return findings

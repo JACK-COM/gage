@@ -212,10 +212,22 @@ class CliTest(TempRepo):
     def test_a_placeholder_name_is_never_certain_drift(self) -> None:
         self.commit({"c.py": "def foo():\n    pass\n\ndef my_live():\n    pass\n"})
         self.commit({"c.py": "def my_live():\n    pass\n"})
-        self.commit({"docs/p.md": "Call `foo()`, `my_live()`, `your_func()`, `MyModel.save()` and `app1.views`.\n"})
+        self.commit({"c.py": "def my_live():\n    pass\n\ndef get_bar():\n    pass\n\ndef real_fn():\n    pass\n"})
+        self.commit({"c.py": "def my_live():\n    pass\n"})
+        self.commit({"docs/p.md": "Call `foo()`, `my_live()`, `your_func()`, `MyModel.save()` and `app1.views`.\n",
+                     "docs/r.md": "Call `nowhere_x.bar`, `nowhere_y.foo` and `MySQLdb.connect`.\n",
+                     "docs/q.md": "Call `get_bar()` and `foo.real_fn()`.\n"})
         out = self.run_cli("audit", "--all", "--json", "--unknown")[1]
-        rows = sorted((f["text"], f["kind"], f["certain"]) for f in json.loads(out)["findings"] if f["doc"] == "docs/p.md")
+        found = json.loads(out)["findings"]
+        rows = sorted((f["text"], f["kind"], f["certain"]) for f in found if f["doc"] == "docs/p.md")
         self.assertEqual(rows, [("foo()", "placeholder-name", False)])
+        # A real name shaped like one, or a placeholder holding a real removed name, still drifted.
+        self.assertEqual(sorted((f["text"], f["kind"], f["missing"], f["certain"]) for f in found if f["doc"] == "docs/q.md"),
+                         [("foo.real_fn()", "removed-name", "real_fn", True), ("get_bar()", "removed-name", "get_bar", True)])
+        # A placeholder tail on an unknown head, or a real name starting `My`, stays unknown.
+        self.assertEqual(sorted((f["text"], f["kind"]) for f in found if f["doc"] == "docs/r.md"),
+                         [("MySQLdb.connect", "unknown-name"), ("nowhere_x.bar", "unknown-name"),
+                          ("nowhere_y.foo", "placeholder-name")])
         text = self.run_cli("audit", "--all")[1]
         self.assertIn("A placeholder name (foo, your_x, app1) the code once held", text)
         self.assertIn("foo left the code in", text)
@@ -1149,11 +1161,9 @@ class RuntimeBuiltTest(TempRepo):
                 code = cli.main(["check", "--json", "--root", str(self.root), *extra])
             return code, {(f["text"], f["blocking"]) for f in json.loads(out.getvalue())["flags"]}, err.getvalue()
         code, flags, err = check()
-        self.assertIn("--nested reads them too", err)
         self.assertNotIn(("gone()", True), flags)   # alone, `gone()` was never seen here
         code, flags, err = check("--nested")
         self.assertEqual((code, flags), (1, {("gone()", True)}))
-        self.assertNotIn("--nested reads them too", err)
 
     def test_nested_repositories_read_their_own_sphinx_suffixes(self) -> None:
         # The nested conf.py makes `.txt` a doc there, so its mention is not code presence,

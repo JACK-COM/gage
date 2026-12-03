@@ -132,10 +132,8 @@ def cmd_check(a: argparse.Namespace) -> int:
     except RepoError as e:
         raise UsageError(f"cannot check {a.range!r}: {e}") from e
     sel = _selector(a, root)
-    nested = repo.ignored_repositories(root)
-    if nested and not a.nested:
-        _nested_note(nested)
-    result = check.run(root, base, head, sel, tuple(nested) if a.nested else ())
+    # Probed only on request: check runs in hooks and CI, where the note would be noise.
+    result = check.run(root, base, head, sel, tuple(repo.ignored_repositories(root)) if a.nested else ())
     if result.selection and not result.emptied:
         judge_selection(root, sel, repo.tracked(root, head), result.selection, a.allow_empty, rev=head)
     if result.emptied and a.allow_empty:
