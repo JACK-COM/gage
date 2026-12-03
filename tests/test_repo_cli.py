@@ -1132,6 +1132,29 @@ class RuntimeBuiltTest(TempRepo):
         self.assertEqual(plan(), f"gage audit would read 2 docs under {self.root.resolve()}\n")
         self.assertEqual(plan("--nested"), f"gage audit would read 3 docs under {self.root.resolve()}\n")
 
+    def test_check_nested_reads_nested_code_and_history(self) -> None:
+        self.commit({".gitignore": "/api/\n", "docs/a.md": "ok\n"}, "one")
+        api = self.root / "api"
+        git(self.root, "init", "-q", str(api))
+        (api / "svc.py").write_text("def held():\n    pass\n\ndef gone():\n    pass\n")
+        commit_all(api, "one")
+        (api / "svc.py").write_text("def held():\n    pass\n")
+        commit_all(api, "two")
+        (self.root / "docs/a.md").write_text("Call `held()` and `gone()` in `api/svc.py`.\n")
+        git(self.root, "add", "-A")
+
+        def check(*extra: str) -> tuple[int, set[tuple[str, bool]], str]:
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                code = cli.main(["check", "--json", "--root", str(self.root), *extra])
+            return code, {(f["text"], f["blocking"]) for f in json.loads(out.getvalue())["flags"]}, err.getvalue()
+        code, flags, err = check()
+        self.assertIn("--nested reads them too", err)
+        self.assertNotIn(("gone()", True), flags)   # alone, `gone()` was never seen here
+        code, flags, err = check("--nested")
+        self.assertEqual((code, flags), (1, {("gone()", True)}))
+        self.assertNotIn("--nested reads them too", err)
+
     def test_nested_repositories_read_their_own_sphinx_suffixes(self) -> None:
         # The nested conf.py makes `.txt` a doc there, so its mention is not code presence,
         # for the nested audit and for a root doc naming what the nested repository removed.

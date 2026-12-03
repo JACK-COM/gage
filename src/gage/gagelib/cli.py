@@ -85,10 +85,7 @@ def cmd_audit(a: argparse.Namespace) -> int:
             print("Stopped before reading anything.", file=sys.stderr)
             return 3
     if nested and not a.nested:
-        shown = ", ".join(nested[:3]) + (f" and {len(nested) - 3} more" if len(nested) > 3 else "")
-        print(f"gage: .gitignore leaves out {len(nested)} nested repositor{'y' if len(nested) == 1 else 'ies'} "
-              f"({shown}); names only they hold read as drift or never seen. --nested reads them too.",
-              file=sys.stderr)
+        _nested_note(nested)
     result = audit.run(root, sel, noisy=a.noisy, planned=planned, also=also, against=against)
     for d, p in inner_plans.items():
         result = audit.nest(result, audit.run(root / d, inner, noisy=a.noisy, planned=p), d)
@@ -119,6 +116,13 @@ def _ends(root: Path, spec: str | None, staged: bool) -> tuple[str, str]:
     return repo.resolve_rev(root, spec), repo.resolve_rev(root, "HEAD")
 
 
+def _nested_note(nested: list[str]) -> None:
+    shown = ", ".join(nested[:3]) + (f" and {len(nested) - 3} more" if len(nested) > 3 else "")
+    print(f"gage: .gitignore leaves out {len(nested)} nested repositor{'y' if len(nested) == 1 else 'ies'} "
+          f"({shown}); names only they hold read as drift or never seen. --nested reads them too.",
+          file=sys.stderr)
+
+
 def cmd_check(a: argparse.Namespace) -> int:
     root = find_root(Path(a.root or ".").resolve())
     if a.staged and a.range:
@@ -128,7 +132,10 @@ def cmd_check(a: argparse.Namespace) -> int:
     except RepoError as e:
         raise UsageError(f"cannot check {a.range!r}: {e}") from e
     sel = _selector(a, root)
-    result = check.run(root, base, head, sel)
+    nested = repo.ignored_repositories(root)
+    if nested and not a.nested:
+        _nested_note(nested)
+    result = check.run(root, base, head, sel, tuple(nested) if a.nested else ())
     if result.selection and not result.emptied:
         judge_selection(root, sel, repo.tracked(root, head), result.selection, a.allow_empty, rev=head)
     if result.emptied and a.allow_empty:
@@ -373,6 +380,12 @@ def parser() -> argparse.ArgumentParser:
         help="also read changelogs, release notes and blogs",
     )
     c.add_argument("--json", action="store_true", help="print flags as JSON")
+    c.add_argument(
+        "--nested",
+        action="store_true",
+        help="also read the code and history of repositories nested in this one that "
+        ".gitignore leaves out, for this change's docs; their own docs are not checked",
+    )
     c.add_argument(
         "--root",
         help="start the repository search here (default: the current directory)",

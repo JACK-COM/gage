@@ -138,8 +138,12 @@ def select_both(root: Path, base: str, head: str, sel: scope.Scope, docs: list[s
     return replace(at_head, docs=sorted(chosen), doubt=doubt), at_base
 
 
-def run(root: Path, base: str, head: str, sel: scope.Scope) -> CheckResult:
+def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...] = ()) -> CheckResult:
+    """The flags a change from `base` to `head` raises. Names and paths in the nested
+    repositories `also` resolve against their working trees and date by their history;
+    their own docs are not checked, since the change never touched them."""
     tracked = repo.tracked(root, head)
+    subs = audit.nested(root, also)   # leaves the scope configured for the last of them
     audit.configure(root, tracked, head)
     docs, left_out = audit.select(root, tracked, sel, rev=head)
     texts = repo.read_many(root, docs, head)
@@ -156,8 +160,10 @@ def run(root: Path, base: str, head: str, sel: scope.Scope) -> CheckResult:
             found.extend(mentions_mod.extract(doc, texts[doc]))
     added = repo.added_lines(root, base, head, scope.DOC_GLOBS)
     on_added_lines = [m for m in found if m.line in added.get(m.doc, set())]
-    facts = audit.gather(root, tracked, found, rev=head, history_for=on_added_lines)
-    findings = audit.cites_its_change([root], resolve.resolve(found, facts))
+    # A doc path into a nested repository (`api/app/main.py`) resolves against its files.
+    reach = tracked + [d + t for d in also for t in repo.tracked(root / d)]
+    facts = audit.gather(root, reach, found, rev=head, history_for=on_added_lines, also=subs)
+    findings = audit.cites_its_change([root, *(n.root for n in subs)], resolve.resolve(found, facts))
     left, unplaced, base_files = _introduced(findings, facts.present, root, base)
     findings = [replace(f, missing=left[f]) if f in left else f for f in findings]
     introduced = {replace(f, missing=seg) for f, seg in left.items()}
