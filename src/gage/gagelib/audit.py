@@ -280,8 +280,32 @@ def run(root: Path, sel: scope.Scope, noisy: bool = False,
     # A doc path into a nested repository (`api/app/main.py`) resolves against its files.
     reach = tracked + [d + t for d in also for t in repo.tracked(root / d)] + (there if against else [])
     findings = resolve.resolve(found, gather(root, reach, found, also=subs))
+    if against is not None:
+        findings += shadowed(found, tracked, there, against)
     return AuditResult(root, docs, found, findings, unreadable, skipped, left_out, scope.unread(tracked, sel),
                        chosen, against)
+
+
+def shadowed(found: list[Mention], tracked: list[str], there: list[str], against: Path) -> list[resolve.Finding]:
+    """Cited paths this repository holds that the repository audited against deleted or
+    renamed. A path both hold reads as this one's, so the doc may mean the other's, gone:
+    a person decides, with the other repository's commit beside the citation."""
+    mine, theirs = set(tracked), set(there)
+    mine_dirs, their_dirs = resolve.dirs_of(mine), resolve.dirs_of(theirs)
+    cands = [m for m in found if m.kind == "path" and resolve.path_live(m, mine, mine_dirs, set())
+             and not resolve.path_live(m, theirs, their_dirs, set())]
+    if not cands:
+        return []
+    gone: dict[str, Change] = {}
+    for old, c in repo.path_changes(against):   # newest first, so the latest change wins
+        gone.setdefault(old, c)
+    out = []
+    for m in cands:
+        p = resolve.bare_path(m)
+        hit = gone.get(p) or next((c for old, c in gone.items() if old.startswith(p + "/")), None)
+        if hit is not None:
+            out.append(resolve.Finding(m, "shadowed-path", p, hit))
+    return out
 
 
 def nest(outer: AuditResult, inner: AuditResult, prefix: str) -> AuditResult:

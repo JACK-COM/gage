@@ -21,6 +21,7 @@ DRIFTED = ("removed-name", "removed-path")
 class Finding:
     mention: Mention
     kind: str              # "removed-name", "removed-path", "generated-name", "foreign-name", "ambiguous-path",
+                           # "shadowed-path",
                            # "unknown-name", "unknown-own", "unknown-built", "unknown-in-tree" or
                            # "unknown-path"
     missing: str           # the segment or path the code lacks
@@ -170,7 +171,7 @@ def packages(tracked: Iterable[str]) -> set[str]:
     return {p for p in names if p.isidentifier() and p not in NOT_PACKAGES}
 
 
-def _dirs(files: set[str]) -> set[str]:
+def dirs_of(files: set[str]) -> set[str]:
     out: set[str] = set()
     for f in files:
         while "/" in f:
@@ -222,14 +223,14 @@ def path_live(m: Mention, files: set[str], dirs: set[str], in_code: set[str]) ->
 
 def dead_paths(mentions: Iterable[Mention], tracked: list[str], in_code: set[str]) -> list[Mention]:
     files = set(tracked)
-    dirs = _dirs(files)
+    dirs = dirs_of(files)
     return [m for m in mentions if m.kind == "path" and not path_live(m, files, dirs, in_code)]
 
 
 def resolve(mentions: list[Mention], facts: Facts) -> list[Finding]:
     """Every mention that is not live, classified by what history says about it."""
     files = set(facts.tracked)
-    dirs = _dirs(files)
+    dirs = dirs_of(files)
     out = []
     for m in mentions:
         if m.kind == "path":

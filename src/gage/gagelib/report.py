@@ -30,6 +30,8 @@ def _why(f: Finding) -> str:
         return f"a path by this name was {_moved(c)} deep in the tree, but the doc gives no parent directory"
     if f.kind == "removed-path" and c:
         return _moved(c)
+    if f.kind == "shadowed-path" and c:
+        return f"this repository holds it; in the other it was {_moved(c)}"
     if f.kind == "unknown-own":
         return f"this repository's own package `{f.mention.text.split('.', 1)[0]}` never had {f.missing}"
     if f.kind == "unknown-in-tree":
@@ -84,6 +86,7 @@ def text(r: AuditResult, unknown: bool = False) -> str:
     bare = [f for f in r.findings if f.kind == "ambiguous-path" and not f.mention.noisy]
     foreign = [f for f in r.findings if f.kind == "foreign-name" and not f.mention.noisy]
     noted = [f for f in r.findings if f.noted]
+    shadowed = [f for f in r.findings if f.kind == "shadowed-path" and not f.mention.noisy]
     never = [f for f in r.findings if f.kind in ("unknown-name", "unknown-path") and not f.mention.noisy]
     own = [f for f in r.findings if f.kind in ("unknown-own", "unknown-in-tree") and not f.mention.noisy]
     assembled = [f for f in r.findings if f.kind == "unknown-built" and not f.mention.noisy]
@@ -96,6 +99,8 @@ def text(r: AuditResult, unknown: bool = False) -> str:
     out += _section("A bare name that matches only a path deleted deep in the tree: check by hand", bare)
     out += _section("Drift under another project's module name: check by hand", foreign)
     out += _section("Drift a removal note cites, likely on purpose: check by hand", noted)
+    out += _section("A path this repository holds, but the repository it is audited against deleted: "
+                    "check which one the doc means", shadowed)
     out += _section(f"Never in {_here(r)}, though it names its own package or directory: "
                     "check by hand", own)
     if unknown:

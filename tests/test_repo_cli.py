@@ -625,6 +625,20 @@ class AgainstTest(TempRepo):
         self.assertNotIn("src/app.py", {f["text"] for f in got["findings"]})
         self.assertEqual(got["against"], str(self.app.resolve()))
 
+    def test_a_path_both_hold_but_the_other_deleted_is_flagged_for_a_person(self) -> None:
+        self.commit({"src/old.py": "x = 2\n", "mine.py": "y = 1\n",
+                     "notes/more.md": "See `src/` and `mine.py`.\n"})
+        _, got = self.audit("--against", str(self.app))
+        shadowed = [(f["text"], f["commit"], f["certain"]) for f in got["findings"] if f["kind"] == "shadowed-path"]
+        self.assertEqual(shadowed, [("src/old.py", git_out(self.app, "rev-parse", "HEAD"), False)])
+        # A path both still hold, or that only this one ever held, is not ambiguous.
+        self.assertFalse({"src/app.py", "src/", "mine.py"} & {f["text"] for f in got["findings"]})
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            cli.main(["audit", "notes", "--root", str(self.root), "--against", str(self.app)])
+        self.assertIn("A path this repository holds, but the repository it is audited against deleted", out.getvalue())
+        self.assertIn("this repository holds it; in the other it was deleted", out.getvalue())
+
     def test_the_repository_itself_and_a_subdirectory_are_refused(self) -> None:
         self.assertEqual(self.audit("--against", str(self.root))[0], 2)
         self.assertEqual(self.audit("--against", str(Path(self.tmp.name) / "nowhere"))[0], 2)
