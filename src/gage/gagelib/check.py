@@ -15,7 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import audit, params, repo, resolve, scope, structure, where
+from . import audit, history, params, repo, resolve, scope, structure, where
 from . import mentions as mentions_mod
 
 
@@ -239,7 +239,7 @@ def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...
         flags += _params_gone(root, base, code_texts, added)
     cut = None
     if limit is not None and any(fl.reason == "added-unknown" for fl in flags) and (
-            repo.longer_than(root, limit, head) or any(repo.longer_than(n.root, limit) for n in subs)):
+            history.longer_than(root, limit, head) or any(history.longer_than(n.root, limit) for n in subs)):
         cut = limit
     return CheckResult(root, base, head, docs, flags, left_out, scope.unread(tracked, sel), chosen, emptied,
                        structure=structure.available(), narrowed=narrowed, history_cut=cut)
