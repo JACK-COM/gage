@@ -126,6 +126,21 @@ class RemovalNoteTest(unittest.TestCase):
 
 
 class RemovalSectionTest(unittest.TestCase):
+    def test_list_items_under_a_removal_lead_in_are_noted(self) -> None:
+        text = ("- `kept_a` works as before.\n"
+                "- Missing support: these features are no longer supported.\n"
+                "  - `gone_hook` hook\n"
+                "    - `gone_deeper` too\n"
+                "  - `gone_format` format\n"
+                "- `kept_b` is new.\n"
+                "- Removed `old_x`. Also:\n"
+                "  - `kept_c` option\n"
+                "\n"
+                "Then the list ends.\n"
+                "  - `kept_d` here\n")
+        noted = {m.text for m in mentions.extract("a.md", text) if m.noted}
+        self.assertEqual(noted, {"gone_hook", "gone_deeper", "gone_format", "old_x"})
+
     def test_section_under_a_removal_heading_is_noted_to_the_next_peer_heading(self) -> None:
         text = ("# Guide\n\n`a_one` here.\n\n## Removed deprecated features\n\n- `b_two`\n"
                 "- `c_three` is replaced by `d_four`\n\n### Detail\n\n`e_five`\n\n## Next\n\n`f_six`\n"

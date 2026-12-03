@@ -212,12 +212,23 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
     para_note = False
     repeated: set[str] = set()   # names noted in this heading's first paragraph
     first = False                # the next paragraph is the first under a heading
+    # Open list items as (indent, is a lead-in note). An item whose last clause is a removal
+    # note ("These are no longer supported.") makes every item nested under it one, as a
+    # removal heading does its section; "Removed `x`. Also:" passes nothing down.
+    items: list[tuple[int, bool]] = []
+    para_item: int | None = None  # the indent of the item this paragraph opens, if it does
 
     def flush() -> None:
-        nonlocal para_note, first
+        nonlocal para_note, first, para_item
         if not para:
             return
         joined = "\n".join(para)
+        if para_item is not None:
+            prose = _prose(joined)
+            clauses = [c for c in CLAUSE.finditer(prose) if c.group(0).strip()]
+            lead = bool(clauses) and bool(REMOVAL.search(prose, clauses[-1].start(), clauses[-1].end()))
+            items.append((para_item, lead or para_note))
+            para_item = None
         ranges = _noted(joined, para_note) if para_note or REMOVAL.search(_prose(joined)) else []
         starts = [0]
         for line in para[:-1]:
@@ -255,6 +266,15 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
         heading = HEADING.match(line)
         if heading or not line.strip() or ITEM.match(line):
             flush()
+        item = ITEM.match(line)
+        indent = len(line) - len(line.lstrip())
+        if heading:
+            items.clear()
+        elif item:
+            while items and items[-1][0] >= indent:
+                items.pop()
+        elif line.strip() and not para and indent == 0:
+            items.clear()  # a paragraph at the margin ends the list
         if heading:
             level = len(heading.group(1))
             if section is not None and level <= section:
@@ -264,7 +284,8 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
             repeated.clear()
         if line.strip():
             if not para:
-                para_note = section is not None and not heading
+                para_note = (section is not None and not heading) or bool(item and any(n for _, n in items))
+                para_item = indent if item else None
             para.append(line)
         autodoc = AUTODOC.match(line)
         if autodoc and classify(autodoc.group(1)):
