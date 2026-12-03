@@ -1,5 +1,5 @@
 Ruling,Category,Area,Date
-"Gage is a drop-in: it reads only what git already holds and needs no annotation, claims file, index or language parser, so it runs as a plain CLI under any hook runner.",product,architecture,2026-12-01
+"Gage works with your git installation. Gage can also work with ast-grep to find the names, definitions and comments in your code.",product,architecture,2026-12-03
 "Drift is a name or path the code once had and no longer has; only drifted findings from backticked mentions are certain, and only certain findings may block.",design,detection,2026-12-01
 "`gage check` blocks only drift a change adds, with the base commit as the ratchet, so Gage keeps no baseline file and never blocks a team on history it did not make.",design,check,2026-12-01
 "Co-change statistics are declined: a correlation between files is no claim, and it keeps vouching for a link a rename has already broken.",design,detection,2026-12-01
