@@ -183,6 +183,15 @@ def comment_mentions(root: Path, paths: list[str], rev: str | None = repo.WORKTR
     return mentions_in(texts(root, paths, rev)) if paths and available() else []
 
 
+def comment_blocks(files: dict[str, str]) -> list[tuple[str, int, int, str]]:
+    """Every comment and docstring in `files` as (path, first line, last line, text), lines
+    1-based; empty without ast-grep."""
+    if not files or not available():
+        return []
+    hits, _ = _scan_all({lang: table.comment_rules(lang) for lang in {language_of(p) for p in files} if lang}, files)
+    return sorted((h["file"], h["range"]["start"]["line"] + 1, h["range"]["end"]["line"] + 1, h["text"]) for h in hits)
+
+
 def mentions_in(files: dict[str, str]) -> list[mentions_mod.Mention]:
     """`comment_mentions` over texts already read (path to text). Doctest lines are examples
     and are skipped."""
@@ -202,9 +211,10 @@ def mentions_in(files: dict[str, str]) -> list[mentions_mod.Mention]:
     return sorted(set(out), key=lambda m: (m.doc, m.line, m.text))
 
 
-# A keyword that introduces a definition: the name is the next word.
+# A keyword that introduces a definition: the name is the next word, past Kotlin's generic
+# parameters (`fun <T> f`) and an extension's receiver (`fun Map<K, V>.g`, `fun String?.h`).
 _DEFINER = re.compile(r"\b(?:(?:def|class|func|fun|function|interface|type|enum|struct|protocol|object|typealias"
-                      r"|module|actor)\s+)+(?:self\.)?(?:\([^)]*\)\s*)?([A-Za-z_]\w*)")
+                      r"|module|actor)\s+)+(?:self\.)?(?:\([^)]*\)\s*)?(?:<[^>]*>\s*)?(?:[A-Za-z_]\w*(?:<[^>]*>)?\??\.)*([A-Za-z_]\w*)")
 # A modifier word, when another word follows it: `static get foo()`, never `get(key)`.
 _MODIFIER = re.compile(r"(?:async|static|get|set|public|private|protected|readonly|override|abstract|export"
                        r"|default|declare|const|let|var)\s+(?=[A-Za-z_*#])")

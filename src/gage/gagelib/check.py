@@ -15,7 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import audit, repo, resolve, scope, structure, where
+from . import audit, params, repo, resolve, scope, structure, where
 from . import mentions as mentions_mod
 
 
@@ -28,7 +28,7 @@ class Flag:
 
     @property
     def blocking(self) -> bool:
-        return self.reason in ("removed-here", "cites-drift")
+        return self.reason in ("removed-here", "cites-drift", "param-gone")
 
 
 @dataclass(frozen=True)
@@ -141,6 +141,18 @@ def select_both(root: Path, base: str, head: str, sel: scope.Scope, docs: list[s
     return replace(at_head, docs=sorted(chosen), doubt=doubt), at_base
 
 
+def _params_gone(root: Path, base: str, head_texts: dict[str, str], added: dict[str, set[int]]) -> list[Flag]:
+    """A docstring naming a parameter its function no longer takes, where this change made
+    it so: the parameter left, or the doc line naming it is new. One stale before the change
+    is older drift, and stays quiet."""
+    at_head = params.stale(head_texts)
+    if not at_head:
+        return []
+    before = {s.key for s in params.stale(repo.read_many(root, sorted({s.path for s in at_head}), base))}
+    return [Flag(params.finding(s), "param-gone") for s in at_head
+            if s.key not in before or s.line in added.get(s.path, set())]
+
+
 def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...] = (),
         comments: bool = True) -> CheckResult:
     """The flags a change from `base` to `head` raises. Names and paths in the nested
@@ -206,5 +218,7 @@ def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...
             flags.append(Flag(f, "cites-drift"))
         elif on_added and f.kind in ("unknown-name", "unknown-own", "unknown-in-tree", "unknown-path"):
             flags.append(Flag(f, "added-unknown"))
+    if comments and structure.available():
+        flags += _params_gone(root, base, code_texts, added)
     return CheckResult(root, base, head, docs, flags, left_out, scope.unread(tracked, sel), chosen, emptied,
                        structure=structure.available())

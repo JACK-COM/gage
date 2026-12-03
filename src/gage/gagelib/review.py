@@ -64,7 +64,8 @@ project you do not own.
    or noise as in step 4. A change that only adds type hints is noise.
    Then, for each file a change touches, read its comments and docstrings.
    Ask whether each one still describes the code beneath it. Gage audits the
-   backticked names in them; a comment can go stale without naming one.
+   backticked names in them and each docstring's parameter list; a comment
+   can still go stale in what it says the code does.
 
 6. Report
    For each real or arguable finding, give the doc and line, the stale name,

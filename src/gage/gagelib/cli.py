@@ -26,6 +26,7 @@ from . import (
     resolve,
     review,
     scope,
+    structure,
     where,
 )
 from .cliutil import UsageError, confirm, repo_paths
@@ -172,7 +173,12 @@ def cmd_selftest(_: argparse.Namespace) -> int:
     checks: list[
         tuple[str, AbstractSet[tuple[str, ...]], AbstractSet[tuple[str, ...]]]
     ] = [
-        ("drift", pairs(plain, lambda f: f.certain), fixture.EXPECTED_DRIFT),
+        ("drift", pairs(plain, lambda f: f.certain and f.kind != "stale-param"), fixture.EXPECTED_DRIFT),
+        (
+            "stale docstring parameter",
+            pairs(plain, lambda f: f.kind == "stale-param"),
+            fixture.EXPECTED_STALE if structure.available() else set(),
+        ),
         (
             "never in the repository",
             pairs(plain, lambda f: f.kind in ("unknown-name", "unknown-path")),
@@ -206,12 +212,12 @@ def cmd_selftest(_: argparse.Namespace) -> int:
         ),
         (
             "--exclude i18n/**",
-            pairs(narrowed, lambda f: f.certain),
+            pairs(narrowed, lambda f: f.certain and f.kind != "stale-param"),
             {e for e in fixture.EXPECTED_DRIFT if not e[0].startswith("i18n/")},
         ),
         (
             "--history",
-            pairs(with_history, lambda f: f.certain),
+            pairs(with_history, lambda f: f.certain and f.kind != "stale-param"),
             fixture.EXPECTED_DRIFT | fixture.EXPECTED_HISTORY_DRIFT,
         ),
         (
@@ -220,7 +226,7 @@ def cmd_selftest(_: argparse.Namespace) -> int:
                 (fl.finding.mention.doc, fl.finding.mention.text, fl.reason)
                 for fl in flags
             },
-            fixture.EXPECTED_CHECK,
+            fixture.EXPECTED_CHECK | (fixture.EXPECTED_CHECK_STALE if structure.available() else set()),
         ),
     ]
     bad = [
@@ -320,7 +326,8 @@ def parser() -> argparse.ArgumentParser:
         "--no-comments",
         dest="comments",
         action="store_false",
-        help="leave out backticked names in code comments and docstrings, read when ast-grep is installed",
+        help="leave out code comments and docstrings, which are read when ast-grep is installed: "
+             "their backticked names and their parameter lists",
     )
     a.add_argument(
         "--unknown",
@@ -395,7 +402,8 @@ def parser() -> argparse.ArgumentParser:
         "--no-comments",
         dest="comments",
         action="store_false",
-        help="leave out backticked names in code comments and docstrings, read when ast-grep is installed",
+        help="leave out code comments and docstrings, which are read when ast-grep is installed: "
+             "their backticked names and their parameter lists",
     )
     c.add_argument("--json", action="store_true", help="print flags as JSON")
     c.add_argument(

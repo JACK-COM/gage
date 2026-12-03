@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from . import mentions as mentions_mod
-from . import frontmatter, locketroles, repo, resolve, scope, sphinx, structure, where
+from . import frontmatter, locketroles, params, repo, resolve, scope, sphinx, structure, where
 from . import suspects as suspects_mod
 from .mentions import Mention
 from .model import Change, Facts
@@ -346,15 +346,19 @@ def run(root: Path, sel: scope.Scope, noisy: bool = False,
     that one instead."""
     tracked, docs, left_out, chosen = planned or plan(root, sel)
     found, unreadable, skipped = read_docs(root, docs, noisy)
-    if comments:
-        # A code comment is a doc the code carries: its backticked names resolve like a doc's.
+    stale: list[resolve.Finding] = []
+    if comments and structure.available():
+        # A code comment is a doc the code carries: its backticked names resolve like a doc's,
+        # and a docstring naming a parameter its function no longer takes has drifted.
         code = [p for p in structure.own_code(root) if sel.is_whole_repo() or scope.under(p, sel.paths)]
-        found += structure.comment_mentions(root, code)
+        code_texts = structure.texts(root, code, repo.WORKTREE)
+        found += structure.mentions_in(code_texts)
+        stale = [params.finding(s) for s in params.stale(code_texts)]
     own, errors = against_of(root, docs)
     groups: dict[Path | None, list[Mention]] = {}
     for m in found:
         groups.setdefault(own.get(m.doc, against), []).append(m)
-    findings: list[resolve.Finding] = []
+    findings: list[resolve.Finding] = list(stale)
     for target, part in groups.items():
         findings += _resolve(root, tracked, part, also, target)
     flagged = {f.mention for f in findings}

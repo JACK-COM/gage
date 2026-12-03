@@ -11,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "gage"))
 
-from gagelib import audit, fixture, mentions, resolve, scope  # noqa: E402
+from gagelib import audit, fixture, mentions, resolve, scope, structure  # noqa: E402
 from gagelib.model import Change, Facts  # noqa: E402
 
 
@@ -309,7 +309,9 @@ class AuditFixtureTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             r = audit.run(fixture.build(Path(d)), scope.Scope(), noisy=True)
         pick = lambda keep: {(f.mention.doc, f.mention.text) for f in r.findings if keep(f)}  # noqa: E731
-        self.assertEqual(pick(lambda f: f.certain), fixture.EXPECTED_DRIFT)
+        self.assertEqual(pick(lambda f: f.certain and f.kind != "stale-param"), fixture.EXPECTED_DRIFT)
+        self.assertEqual(pick(lambda f: f.kind == "stale-param"),
+                         fixture.EXPECTED_STALE if structure.available() else set())
         self.assertEqual(pick(lambda f: f.kind in ("unknown-name", "unknown-path") and not f.mention.noisy),
                          fixture.EXPECTED_UNKNOWN)
         self.assertEqual(pick(lambda f: f.kind == "unknown-built"), fixture.EXPECTED_ASSEMBLED)

@@ -107,8 +107,10 @@ AFTER = {
     # remain: probably live, so it is told apart from a name that was never here.
     "src/metrics.py": "kind = 'requests_total'\nname = f'app_{kind}'\n",
     # `get_` and `user` both remain, but never as a string or template prefix, so
-    # `get_user` must stay certain drift: the negative control for the runtime test.
-    "src/users.py": "def get_name(user):\n    return user\n",
+    # `get_user` must stay certain drift: the negative control for the runtime test. Its
+    # docstring still names `uid`, a parameter it no longer takes.
+    "src/users.py": 'def get_name(user):\n    """Load a name.\n\n    :param user: who\n    :param uid: an id\n    """\n'
+                    "    return user\n",
 }
 DELETED = ("src/legacy_upload.py", "reports/weekly.py", "third_party/zlib/deflate.go", "gen/schema.go",
            "src/compress.py", "tasks.toml", "deploy/chart/values.yaml")
@@ -150,6 +152,8 @@ EXPECTED_ASSEMBLED = {("docs/guide.md", "app_requests_total")}
 # Never in history, but `config/` is: a broken in-repository link, shown by default.
 EXPECTED_IN_TREE = {("README.md", "config/missing.yml")}
 EXPECTED_NOISY = {("docs/guide.md", "staleHelper")}
+# Read only with ast-grep, as every code comment is.
+EXPECTED_STALE = {("src/users.py", "uid")}
 
 
 # A change staged on top of the fixture for `check`. It removes `backoff`, which the
@@ -172,6 +176,9 @@ STAGED = {
     "docs/tuning.md": "# Tuning\n\nTune `RetryPolicy.backoff()` for each queue.\n",
     # Nor may the removal note an ordinary doc gains alongside it; it only warns.
     "docs/upgrade.md": DOCS["docs/upgrade.md"] + "`RetryPolicy.backoff()` is removed; use `wait_for()`.\n",
+    # Renaming `user` leaves the docstring naming it, which blocks; `uid`, stale before the
+    # change, stays quiet.
+    "src/users.py": AFTER["src/users.py"].replace("(user)", "(person)").replace("return user", "return person"),
 }
 STAGED_BEFORE = {"src/jobs.py": "job_send = 1\n", "docs/jobs.md": "Jobs run through `job_send`.\n"}
 EXPECTED_CHECK = {
@@ -182,6 +189,7 @@ EXPECTED_CHECK = {
     ("docs/upgrade.md", "RetryPolicy.backoff()", "removed-noted"),
     ("docs/tuning.md", "RetryPolicy.backoff()", "removed-edited"),
 }
+EXPECTED_CHECK_STALE = {("src/users.py", "user", "param-gone")}
 
 
 def stage(root: Path) -> Path:

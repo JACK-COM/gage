@@ -174,6 +174,53 @@ class RepoTest(TempRepo):
             self.assertEqual(pcre, want)
 
 
+@unittest.skipUnless(structure.available(), "docstrings are read with ast-grep")
+class StaleParamTest(TempRepo):
+    DOC = 'def load(path):\n    """Load it.\n\n    :param path: where\n    :param mode: how\n    """\n    return path\n'
+
+    def audit(self, *args: str) -> dict:
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            cli.main(["audit", "--all", "--json", "--root", str(self.root), *args])
+        return json.loads(out.getvalue())
+
+    def check(self, rng: str) -> dict:
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            cli.main(["check", rng, "--json", "--root", str(self.root)])
+        return json.loads(out.getvalue())
+
+    def test_audit_reports_a_documented_parameter_the_function_lacks(self) -> None:
+        self.commit({"src/io.py": self.DOC, "README.md": "# R\n"})
+        got = [f for f in self.audit()["findings"] if f["kind"] == "stale-param"]
+        self.assertEqual([(f["doc"], f["line"], f["text"], f["function"], f["certain"]) for f in got],
+                         [("src/io.py", 5, "mode", "load", True)])
+        self.assertEqual([f for f in self.audit("--no-comments")["findings"] if f["kind"] == "stale-param"], [])
+        with mock.patch.object(structure, "available", return_value=False):
+            self.assertEqual([f for f in self.audit()["findings"] if f["kind"] == "stale-param"], [])
+
+    def test_check_blocks_the_change_that_makes_a_parameter_stale(self) -> None:
+        self.commit({"src/io.py": self.DOC, "README.md": "# R\n"})
+        self.commit({"src/io.py": self.DOC.replace("load(path)", "load(source)").replace("return path", "return source")})
+        got = self.check("HEAD~1..HEAD")
+        self.assertTrue(got["blocking"])
+        self.assertEqual([(fl["text"], fl["reason"], fl["function"]) for fl in got["flags"]],
+                         [("path", "param-gone", "load")])  # `mode`, stale before, stays quiet
+
+    def test_check_blocks_a_new_doc_line_naming_no_parameter(self) -> None:
+        self.commit({"src/io.py": self.DOC.replace("    :param mode: how\n", ""), "README.md": "# R\n"})
+        self.commit({"src/io.py": self.DOC.replace(":param mode:", ":param mod:")})
+        self.assertEqual([(fl["text"], fl["reason"]) for fl in self.check("HEAD~1..HEAD")["flags"]],
+                         [("mod", "param-gone")])
+
+    def test_check_passes_a_change_that_leaves_the_docstring_true(self) -> None:
+        self.commit({"src/io.py": self.DOC.replace("    :param mode: how\n", ""), "README.md": "# R\n"})
+        self.commit({"src/io.py": self.DOC.replace("load(path)", "load(path, mode)")})
+        got = self.check("HEAD~1..HEAD")
+        self.assertFalse(got["blocking"])
+        self.assertEqual(got["flags"], [])
+
+
 class BatchedGrepTest(TempRepo):
     def test_many_batches_find_what_one_batch_does(self) -> None:
         words = [f"name_{i:03d}" for i in range(130)]

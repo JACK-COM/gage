@@ -42,6 +42,8 @@ def _why(f: Finding, never: str = "never in this repository") -> str:
         return f"this repository's own package `{f.mention.text.split('.', 1)[0]}` never had {f.missing}"
     if f.kind == "unknown-in-tree":
         return f"{never}, though {posixpath.dirname(f.mention.text.rstrip('/'))}/ is"
+    if f.kind == "stale-param":
+        return f"is not a parameter of `{f.function}`, which the doc describes"
     if f.kind == "commented-name":
         return f"{part}is held only in code comments, and no commit read took it out of the code"
     if f.kind == "unknown-built":
@@ -198,6 +200,7 @@ def as_json(r: AuditResult) -> str:
             "commit_repo": f.change.repo if f.change else None,
             "date": f.change.date if f.change else None,
             "renamed_to": f.change.renamed_to if f.change else None,
+            "function": f.function,
         } for f in r.findings],
         "unreadable": r.unreadable,
         "skipped": r.skipped,
@@ -264,12 +267,13 @@ CHECK_WHY = {
     "removed-edited": "this change removes {missing} and rewrites this line, which still cites it, perhaps as another system's name",
     "removed-unplaced": "this change deletes {missing} deep in the tree, and the doc gives no parent directory, so it may mean another",
     "ambiguous-path": "added by this change, but {why}",
+    "param-gone": "this change leaves the doc naming {missing}, which `{function}` no longer takes",
 }
 
 
 def _flag_line(fl: Flag) -> str:
     f = fl.finding
-    why = CHECK_WHY[fl.reason].format(missing=f.missing, why=_why(f))
+    why = CHECK_WHY[fl.reason].format(missing=f.missing, why=_why(f), function=f.function)
     return f"  {f.mention.doc}:{f.mention.line}  `{f.mention.text}`  {why}"
 
 
@@ -310,5 +314,6 @@ def check_json(r: CheckResult) -> str:
         "flags": [{
             "doc": fl.finding.mention.doc, "line": fl.finding.mention.line, "text": fl.finding.mention.text,
             "reason": fl.reason, "blocking": fl.blocking, "kind": fl.finding.kind, "missing": fl.finding.missing,
+            "function": fl.finding.function,
         } for fl in r.flags],
     }, indent=2)

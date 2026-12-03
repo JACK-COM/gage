@@ -15,7 +15,7 @@ from . import _languages
 from .mentions import Mention
 from .model import Change, Facts
 
-DRIFTED = ("removed-name", "removed-path")
+DRIFTED = ("removed-name", "removed-path", "stale-param")
 # A name a doc invents to stand for any name: metasyntactic (`foo`, `spam`), the reader's own
 # (`your_func`, `MyModel`), or a numbered generic (`app1`, `date2`). Live in the code, it is
 # live like any name; absent, it is the doc's example, and once in history it is shown for a
@@ -33,12 +33,13 @@ PLACEHOLDER_NAME = re.compile(
 class Finding:
     mention: Mention
     kind: str              # "removed-name", "removed-path", "generated-name", "foreign-name", "ambiguous-path",
-                           # "vendored-name", "commented-name",
+                           # "vendored-name", "commented-name", "stale-param" (which params adds),
                            # "placeholder-name", or "shadowed-path" (which audit.shadowed adds),
                            # "unknown-name", "unknown-own", "unknown-built", "unknown-in-tree" or
                            # "unknown-path"
     missing: str           # the segment or path the code lacks
     change: Change | None = None
+    function: str | None = None  # a stale parameter's function or class
 
     @property
     def certain(self) -> bool:
