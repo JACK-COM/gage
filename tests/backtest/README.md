@@ -36,6 +36,8 @@ Build A must also match the recorded dates, so two builds wrong in the same way 
 
 `walk-equivalence.sh --selfcheck "python3 src/gage/gage.py"` proves the gate can fail. It runs the two deliberately broken builds in `mutants.py`, one dating every name to its oldest removal and one walking without rename detection. Each must be reported as differing or misdating; a mutant that merely crashes fails the self-check. A must also pass against itself.
 
+To gate the removal cache, give B as `"env GAGE_CACHE=DIR python3 src/gage/gage.py"` with an empty `DIR` and run the gate twice: the first run builds the cache while it answers, the second answers from it alone. Both must pass. Run it before any change to `removalcache` or to how `history.by_commit` reads a diff, and bump `removalcache.VERSION` when that reading changes in code rather than in a pattern or list.
+
 ## check-equivalence.sh `[gage] [commits per corpus]`
 
 `check` reads only the docs a change can make false. Over the last N non-merge commits of Tempo, Vite, Django and urllib3, forwards (the commit) and backwards (undoing it, which removes what it added), the narrowed check must raise exactly the flags a check reading every doc raises (`GAGE_CHECK_READ_ALL=1`). A run that prints no JSON counts as differing. It needs `jq`. Run it before any change to `check`'s narrowing or to how presence, history or comments are read.

@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import audit, history, labels, params, repo, resolve, scope, structure, where
+from . import audit, history, labels, params, removalcache, repo, resolve, scope, structure, where
 from . import mentions as mentions_mod
 
 
@@ -281,7 +281,8 @@ def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...
     on_added_lines = [m for m in found if m.line in added.get(m.doc, set())]
     # A doc path into a nested repository (`api/app/main.py`) resolves against its files.
     reach = tracked + [d + t for d in also for t in repo.tracked(root / d)]
-    limit = None if full_history else CHECK_HISTORY
+    # A cached walk dates from all of history at a lookup's cost, so it needs no window.
+    limit = None if full_history or removalcache.directory() else CHECK_HISTORY
     facts = audit.gather(root, reach, found, rev=head, history_for=on_added_lines, also=subs, history_limit=limit)
     findings = audit.cites_its_change([root, *(n.root for n in subs)], resolve.resolve(found, facts))
     left, unplaced, base_files = _introduced(findings, facts.present, root, base)

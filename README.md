@@ -36,6 +36,7 @@ Gage reads Markdown, MDX and reStructuredText docs and, with ast-grep, the comme
 - `scope` picks the docs
 - `mentions` finds the code-shaped text in them
 - `repo` holds the only git runner; `history`, the removal walk, runs git through it
+- `removalcache` keeps the opt-in removal cache, one SQLite file per repository; `history` reads the diffs it stores
 - `structure` is the only module that runs ast-grep, through `_languages`, panoply-lib's language table
 - `suspects` lists the doc lines whose cited signature changed after them
 - `params` finds docstrings naming a parameter the function beneath no longer takes

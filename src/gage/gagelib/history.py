@@ -5,14 +5,17 @@ mutants (tests/backtest/mutants.py) can rebind it."""
 from __future__ import annotations
 
 import os
+import sqlite3
+import sys
 import threading
-from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Generator, Iterable, Iterator
 from contextlib import closing
 from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 
-from . import repo
+from . import removalcache, repo
 from .model import Change
 
 
@@ -48,9 +51,37 @@ def removals(root: Path, words: Iterable[str], exclude: Iterable[str], rev: str 
     # again (46 seconds of 81 for Zulip's full walk). A commit outside the code shows no diff.
     cap = [] if limit is None else ["-n", str(limit)]
     commits = repo._git(root, "rev-list", *cap, *start).decode().split()
+    if (where := removalcache.directory()) is not None:
+        try:
+            return _mark_vendored(root, _cached(root, where, start, spec, commits, set(words)))
+        except (sqlite3.Error, OSError) as e:
+            print(f"gage: the removal cache in {where} could not be used ({e}); walking history instead",
+                  file=sys.stderr)
     claimed: dict[str, tuple[int, Change]] = {}
     _walk_chunks(root, spec, commits, set(words), claimed)
     return _mark_vendored(root, {w: change for w, (_, change) in claimed.items()})
+
+
+def _cached(root: Path, where: Path, start: list[str], spec: list[str], commits: list[str],
+            words: set[str]) -> dict[str, Change]:
+    """`removals` answered from the cache, which first reads the commits it lacks. A shallow
+    clone's boundary commits are read but never stored, since their diffs read as all added."""
+    walk = removalcache.key("\0".join(spec), repo.attributes_fingerprint(root), "\0".join(repo.DATA_FILES),
+                            "\0".join(repo.CODE_DATA_NAMES), repo.COMMENT_LINE.pattern, repo.WORD.pattern)
+    store = removalcache.Store(where / f"{repo.root_commit(root, start)}.sqlite", walk)
+    try:
+        boundary = repo.shallow_boundary(root)
+        todo = [c for c in store.missing(commits) if c not in boundary]
+        if len(todo) > CHUNK:
+            print(f"gage: reading {len(todo):,} commits into the removal cache in {where}; "
+                  "later runs read only new commits", file=sys.stderr)
+        chunks = [todo[i:i + CHUNK] for i in range(0, len(todo), CHUNK)]
+        with ThreadPoolExecutor(max(1, min(os.cpu_count() or 1, MAX_WALKERS))) as pool:
+            for chunk, removed in zip(chunks, pool.map(lambda c: list(record(root, spec, c)), chunks)):
+                store.add(chunk, removed)
+        return store.removals(words, [c for c in commits if c not in boundary])
+    finally:
+        store.close()
 
 
 def longer_than(root: Path, n: int, rev: str | None = repo.WORKTREE) -> bool:
@@ -125,48 +156,73 @@ def _walk(root: Path, revs: list[str], spec: list[str], stdin: str | None, words
     chunk holds it. Stops when every word is dated here or newer, or at `stop`. Returns
     the number of commits read."""
     pending = set(words)
-    sha = date = ""
-    in_hunk = skip = False
-    diff_line = ""
     seen = 0
+    # closing() stops git as soon as every word resolves, or the loop raises
+    with closing(_log(root, revs, spec, stdin)) as lines:
+        for sha, date, removed in by_commit(lines):
+            if stop.is_set():
+                break
+            seen += 1
+            if seen % 256 == 0:
+                with lock:
+                    pending = {w for w in pending if claimed.get(w, (k + 1,))[0] > k}
+                if not pending:
+                    break
+            if hits := removed & pending:
+                with lock:
+                    for w in hits:
+                        if claimed.get(w, (k + 1,))[0] > k:
+                            claimed[w] = (k, Change(sha, date))
+                pending -= hits
+                if not pending:
+                    break
+    return seen
+
+
+def _log(root: Path, revs: list[str], spec: list[str], stdin: str | None = None) -> Generator[str, None, None]:
     # -M stays: without it a data file renamed and edited in one commit reads as deleted
     # whole, and a key its edit dropped would never date. Measured cost: about 1% of the walk
     # on Tempo, 15% at the head of CPython's history.
-    # closing() stops git as soon as every word resolves, or the loop raises
-    with closing(repo._stream(root, "log", *revs, "--format=%x00%H %cs", "-p", "-M", "-U0", "--no-color", "--no-textconv",
-                         "--no-ext-diff", "--no-show-signature", *spec, stdin=stdin)) as lines:
-        for line in lines:
-            if line.startswith("\0"):
-                if stop.is_set():
-                    break
-                sha, date = line[1:].split(" ", 1)
-                in_hunk = False
-                seen += 1
-                if seen % 256 == 0:
-                    with lock:
-                        pending = {w for w in pending if claimed.get(w, (k + 1,))[0] > k}
-                    if not pending:
-                        break
-            elif line.startswith("diff --git"):
-                in_hunk = skip = False
-                diff_line = line
-            elif not in_hunk and line.startswith("deleted file mode"):
-                # the b/ path ends the header line; a deleted file's a/ and b/ are the same
-                path = diff_line.removesuffix('"').lower()
-                skip = path.endswith(repo.DATA_FILES) and not path.endswith(repo.CODE_DATA_NAMES)
-            elif line.startswith("@@"):
-                in_hunk = True
-            elif in_hunk and not skip and line.startswith("-") and not repo.COMMENT_LINE.match(line, 1):
-                hits = set(repo.WORD.findall(line)) & pending
-                if hits:
-                    with lock:
-                        for w in hits:
-                            if claimed.get(w, (k + 1,))[0] > k:
-                                claimed[w] = (k, Change(sha, date))
-                    pending -= hits
-                    if not pending:
-                        break
-    return seen
+    return repo._stream(root, "log", *revs, "--format=%x00%H %cs", "-p", "-M", "-U0", "--no-color", "--no-textconv",
+                        "--no-ext-diff", "--no-show-signature", *spec, stdin=stdin)
+
+
+def by_commit(lines: Iterable[str]) -> Iterator[tuple[str, str, set[str]]]:
+    """(sha, date, every word its removed lines hold) for each commit `_log` prints: the walk's
+    one reading of a diff, which the cold walk and the cache's record both take. A comment
+    line removes no name, and nor does a data file deleted whole (repo.DATA_FILES)."""
+    sha: str | None = None
+    date = ""
+    words: set[str] = set()
+    in_hunk = skip = False
+    diff_line = ""
+    for line in lines:
+        if line.startswith("\0"):
+            if sha is not None:
+                yield sha, date, words
+            sha, date = line[1:].split(" ", 1)
+            words = set()
+            in_hunk = False
+        elif line.startswith("diff --git"):
+            in_hunk = skip = False
+            diff_line = line
+        elif not in_hunk and line.startswith("deleted file mode"):
+            # the b/ path ends the header line; a deleted file's a/ and b/ are the same
+            path = diff_line.removesuffix('"').lower()
+            skip = path.endswith(repo.DATA_FILES) and not path.endswith(repo.CODE_DATA_NAMES)
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and not skip and line.startswith("-") and not repo.COMMENT_LINE.match(line, 1):
+            words.update(repo.WORD.findall(line))
+    if sha is not None:
+        yield sha, date, words
+
+
+def record(root: Path, spec: list[str], commits: list[str]) -> Iterator[tuple[str, str, set[str]]]:
+    """`by_commit` over `commits` in full, for the cache: a commit whose diff leaves the
+    code untouched is not printed."""
+    with closing(_log(root, ["--no-walk=unsorted", "--stdin"], spec, "\n".join(commits) + "\n")) as lines:
+        yield from by_commit(lines)
 
 
 def path_changes(root: Path, rev: str | None = repo.WORKTREE) -> list[tuple[str, Change]]:
@@ -176,14 +232,28 @@ def path_changes(root: Path, rev: str | None = repo.WORKTREE) -> list[tuple[str,
     start = repo._history_start(root, rev)
     if start is None:
         return []
-    return list(_path_changes(root, repo.resolve_rev(root, start[0])))
+    head = repo.resolve_rev(root, start[0])
+    if (where := removalcache.directory()) is not None:
+        try:
+            return _cached_paths(root, where, head)
+        except (sqlite3.Error, OSError) as e:
+            print(f"gage: the removal cache in {where} could not be used ({e}); walking history instead",
+                  file=sys.stderr)
+    return list(_path_changes(root, head))
 
 
 @lru_cache(maxsize=8)
 def _path_changes(root: Path, head: str) -> tuple[tuple[str, Change], ...]:
     """`path_changes` up to the commit `head`, cached: the audit's path drift and the label
     walk's catalog paths both read it, and a commit's history never changes."""
-    out = repo._git(root, "log", head, "--format=%x01%H %cs", "--diff-filter=DR", "--name-status", "-M", "-z")
+    return tuple(_parse_paths(repo._git(root, "log", head, *_PATH_LOG)))
+
+
+# What one commit's path changes are read with, in the cold walk and the cache alike.
+_PATH_LOG = ("--format=%x01%H %cs", "--diff-filter=DR", "--name-status", "-M", "-z")
+
+
+def _parse_paths(out: bytes) -> list[tuple[str, Change]]:
     rows: list[tuple[str, Change]] = []
     sha = date = ""
     tokens = out.decode("utf-8", "replace").split("\0")
@@ -201,4 +271,22 @@ def _path_changes(root: Path, head: str) -> tuple[tuple[str, Change], ...]:
             i += 3
         else:
             i += 1
-    return tuple(rows)
+    return rows
+
+
+def _cached_paths(root: Path, where: Path, head: str) -> list[tuple[str, Change]]:
+    """`path_changes` from the cache, which first reads the commits it lacks, in chunks. A
+    shallow clone's boundary commits are read but never stored, as in `_cached`."""
+    store = removalcache.Store(where / f"{repo.root_commit(root, [head])}.sqlite", removalcache.key("paths"))
+    try:
+        boundary = repo.shallow_boundary(root)
+        commits = [c for c in repo._git(root, "rev-list", head).decode().split() if c not in boundary]
+        todo = store.missing(commits)
+        for i in range(0, len(todo), CHUNK):
+            chunk = todo[i:i + CHUNK]
+            rows = _parse_paths(repo._git(root, "log", "--no-walk=unsorted", "--stdin", *_PATH_LOG,
+                                          stdin="\n".join(chunk) + "\n"))
+            store.add_paths(chunk, [(c.sha, c.date, old, c.renamed_to) for old, c in rows])
+        return [(old, Change(sha, date, renamed_to=new)) for sha, date, old, new in store.paths(commits)]
+    finally:
+        store.close()
