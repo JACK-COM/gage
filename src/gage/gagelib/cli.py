@@ -146,12 +146,16 @@ def cmd_check(a: argparse.Namespace) -> int:
         raise UsageError(f"give --json or --format {a.format}, not both")
     form = "json" if a.json else a.format
     print({"json": report.check_json, "codequality": report.check_codequality, "junit": report.check_junit,
-           "text": report.check_text}[form](result))
-    if result.flags and form == "text":
+           "github": report.check_github, "text": report.check_text}[form](result))
+    if result.flags and form in _TEXT_FORMS:
         print(f"\n{review.FOOTER}")
-    if result.history_cut and form != "text":  # the text report carries it; a CI log reads stderr
+    if result.history_cut and form not in _TEXT_FORMS:  # the text report carries it; a CI log reads stderr
         print(f"gage: {report.window_note(result.history_cut)}", file=sys.stderr)
     return 1 if result.blocking else 0
+
+
+# the formats that end in the text report, which carries the review footer and the window note
+_TEXT_FORMS = ("text", "github")
 
 
 def cmd_help(a: argparse.Namespace) -> int:
@@ -424,9 +428,10 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("--json", action="store_true", help="print flags as JSON (--format json)")
     c.add_argument(
         "--format",
-        choices=("text", "json", "codequality", "junit"),
+        choices=("text", "json", "codequality", "junit", "github"),
         default="text",
-        help="how to print: text, json, a GitLab Code Quality report, or JUnit XML for other CI systems",
+        help="how to print: text, json, a GitLab Code Quality report, JUnit XML for other CI systems, "
+             "or GitHub Actions notes on a pull request's diff, followed by the text report",
     )
     c.add_argument(
         "--nested",

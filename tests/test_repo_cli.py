@@ -1560,10 +1560,29 @@ class CheckTest(TempRepo):
         suite = ET.fromstring(out)
         cases = {c.get("name"): c for c in suite.iter("testcase")}
         self.assertEqual((code, suite.get("failures")), (1, "1"))
-        self.assertIsNotNone(cases["README.md"].find("failure"))
+        # a blocking flag is its own case, placed where a JUnit reporter annotates the diff
+        failing = cases["README.md:1 `old_name`"]
+        self.assertEqual((failing.get("file"), failing.get("line")), ("README.md", "1"))
+        self.assertIn("old_name", failing.find("failure").get("message"))
+        self.assertNotIn("README.md", cases)
+        self.assertEqual((cases["guide.md"].get("file"), cases["guide.md"].get("line")), ("guide.md", None))
         self.assertIsNone(cases["guide.md"].find("failure"))
         self.assertIn("never_here", cases["guide.md"].find("system-out").text)
         self.assertNotIn("other.md", cases)  # cites nothing the change removed, so never read
+        code, out = self.run_check("--format", "github")
+        notes = [ln for ln in out.splitlines() if ln.startswith(("::error", "::warning"))]
+        self.assertEqual(code, 1)
+        self.assertEqual([ln.split("::")[1] for ln in notes],
+                         ["error file=README.md,line=1,title=gage%3A removed-here",
+                          "warning file=guide.md,line=1,title=gage%3A added-unknown"])
+        self.assertIn("old_name", notes[0])
+        self.assertIn("Blocking: 1", out)   # the text report follows, carrying every flag
+        # with commands stopped around it, so nothing a doc quotes can act as one
+        stop = next(ln for ln in out.splitlines() if ln.startswith("::stop-commands::"))
+        token = stop.removeprefix("::stop-commands::")
+        self.assertEqual(len(token), 32)
+        self.assertLess(out.index(stop), out.index("Blocking: 1"))
+        self.assertLess(out.index("Blocking: 1"), out.index(f"::{token}::"))
 
     def test_codequality_fingerprints_are_unique_and_formats_do_not_mix(self) -> None:
         (self.root / "guide.md").write_text("`nope_x`\n\n`nope_x`\n", encoding="utf-8")
@@ -1721,6 +1740,20 @@ class CheckDiffTest(CheckTest):
                 mock.patch("os.getcwd", return_value=str(self.root)):
             self.assertEqual(self.reasons(), [("README.md", "cites-drift")])
         self.assertEqual(self.reasons(), [], "the real index holds no staged change")
+
+
+class GithubCommandTest(unittest.TestCase):
+    def test_github_notes_escape_what_would_end_a_property_or_a_line(self) -> None:
+        from gagelib import report as report_mod
+        self.assertEqual(report_mod._command("a:b,c%d\ne", prop=True), "a%3Ab%2Cc%25d%0Ae")
+        self.assertEqual(report_mod._command("a:b,c%d\r\ne"), "a:b,c%25d%0D%0Ae")
+
+    def test_xml_has_no_character_it_cannot_carry(self) -> None:
+        import xml.etree.ElementTree as ET
+        from gagelib import report as report_mod
+        text = report_mod._xml("a\x00b\x1bc\td")
+        self.assertEqual(text, "a\ufffdb\ufffdc\td")
+        ET.fromstring(f"<x>{text}</x>")
 
 
 class EntryPointTest(unittest.TestCase):
