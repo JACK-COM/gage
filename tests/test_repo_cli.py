@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 import warnings
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -17,6 +18,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "gage"))
 
+from gagelib import check as check_mod  # noqa: E402
 from gagelib import attrfile, cli, cliutil, fixture, history, locketroles, repo, resolve, scope, scopecmd, structure, suspects  # noqa: E402
 
 
@@ -222,6 +224,16 @@ class StaleParamTest(TempRepo):
 
 
 class BatchedGrepTest(TempRepo):
+    def test_a_text_inside_a_longer_one_asked_with_it_still_finds_its_files(self) -> None:
+        # `-o` reports one match per place, so `results.html` inside the reported
+        # `change_list_results.html` once went unseen in app.py, and read as held only by
+        # the comment in lib.py: whether it did turned on which other texts shared its batch.
+        self.commit({"app.py": 'tag("admin/change_list_results.html")\n', "lib.py": "# results.html\n"})
+        both = ["change_list_results.html", "results.html"]
+        self.assertEqual(repo.word_files(self.root, both, None, [], whole_word=False)["results.html"],
+                         {"app.py", "lib.py"})
+        self.assertEqual(repo.literal_files(self.root, both, None, [])["results.html"], {"app.py", "lib.py"})
+
     def test_many_batches_find_what_one_batch_does(self) -> None:
         words = [f"name_{i:03d}" for i in range(130)]
         self.commit({"a.py": "\n".join(f'{w} = "{w}"' for w in words[::2]) + "\n", "b.txt": words[3] + "\n"})
@@ -1458,22 +1470,46 @@ class CheckTest(TempRepo):
         self.assertEqual(code, 0, out)
         self.assertIn("adds no drift", out)
 
-    def test_a_docs_only_change_reads_only_its_docs(self) -> None:
-        """Only an added or edited doc can go false when no code changes; a deleted or
-        renamed doc may be cited by another, so it reads every doc."""
-        self.commit({"guide.md": "Call `keep_name`.\n"}, "two")
-        (self.root / "guide.md").write_text("Call `keep_name` and `old_gone`.\n", encoding="utf-8")
-        git(self.root, "add", "-A")
-        _, out = self.run_check("--json")
-        got = json.loads(out)
-        self.assertTrue(got["narrowed"])
-        self.assertEqual(got["docs"], 1)
-        self.assertEqual([(f["text"], f["reason"]) for f in got["flags"]], [("old_gone", "added-unknown")])
-        git(self.root, "mv", "guide.md", "moved.md")
-        _, out = self.run_check("--json")
-        self.assertFalse(json.loads(out)["narrowed"])
-        git(self.root, "mv", "moved.md", "guide.md")
-        (self.root / "b.py").write_text("x = 1\n", encoding="utf-8")
+    def test_a_change_reads_only_the_docs_it_can_make_false(self) -> None:
+        """A doc goes false only when it changes or the code loses what it cites, so the
+        rest are never read; GAGE_CHECK_READ_ALL reads them all, flagging the same."""
+        self.commit({"pkg/helpers.py": "def helper_one():\n    pass\n",
+                     "guide.md": "Call `keep_name`.\n", "paths.md": "See `pkg/helpers.py`.\n",
+                     "mod.md": "Import `pkg.helpers`.\n", "other.md": "Nothing cited.\n",
+                     "scripts/build.sh": "echo hi\n", "tools.py": "scripts = 'build.sh'\n",
+                     "run.md": "Run `scripts/build.sh`.\n",
+                     "loader.py": "CONFIG = 'config/site.yml'\n", "words.py": "config = site = yml = 1\n", "conf.md": "Edit `config/site.yml`.\n"}, "two")
+        cases = {
+            "docs only": ({"guide.md": "Call `keep_name` and `old_gone`.\n"}, {"guide.md"}),
+            "a name removed": ({"a.py": "def keep_name():\n    pass\n"}, {"a.py", "README.md"}),
+            "a file deleted": ({"pkg/helpers.py": None}, {"paths.md", "mod.md"}),
+            "a path whose words live on": ({"scripts/build.sh": None}, {"run.md"}),
+            "a doc renamed": ({"guide.md": None, "moved.md": "Call `keep_name`.\n"}, {"moved.md"}),
+            "a quoted path dropped": ({"loader.py": "CONFIG = None\n"}, {"loader.py", "conf.md"}),
+            "a still-held name": ({"a.py": "def keep_name():\n    pass\n\ndef old_name():\n    return 1\n"},
+                                  {"a.py"}),
+        }
+        for label, (files, want) in cases.items():
+            with self.subTest(label):
+                for path, text in files.items():
+                    if text is None:
+                        git(self.root, "rm", "-q", "--cached", path)
+                    else:
+                        (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+                        (self.root / path).write_text(text, encoding="utf-8")
+                        git(self.root, "add", path)
+                _, out = self.run_check("--json")
+                got = json.loads(out)
+                self.assertTrue(got["narrowed"])
+                self.assertEqual(got["docs"], len(want & {"README.md", "guide.md", "paths.md", "mod.md",
+                                                          "other.md", "moved.md", "run.md", "conf.md"}), label)
+                with unittest.mock.patch.dict(os.environ, {check_mod.READ_ALL_ENV: "1"}):
+                    _, full = self.run_check("--json")
+                self.assertEqual(json.loads(full)["flags"], got["flags"], label)
+                git(self.root, "reset", "-q", "--hard")
+
+    def test_a_scope_change_reads_every_doc(self) -> None:
+        (self.root / ".gitattributes").write_text("x/** gage-ignore\n", encoding="utf-8")
         git(self.root, "add", "-A")
         _, out = self.run_check("--json")
         self.assertFalse(json.loads(out)["narrowed"])
@@ -1522,7 +1558,7 @@ class CheckTest(TempRepo):
         self.assertIsNotNone(cases["README.md"].find("failure"))
         self.assertIsNone(cases["guide.md"].find("failure"))
         self.assertIn("never_here", cases["guide.md"].find("system-out").text)
-        self.assertIsNone(cases["other.md"].find("failure"))
+        self.assertNotIn("other.md", cases)  # cites nothing the change removed, so never read
 
     def test_codequality_fingerprints_are_unique_and_formats_do_not_mix(self) -> None:
         (self.root / "guide.md").write_text("`nope_x`\n\n`nope_x`\n", encoding="utf-8")
@@ -1533,9 +1569,9 @@ class CheckTest(TempRepo):
         self.assertTrue(all(i["description"].startswith("`nope_x` ") and "  " not in i["description"] for i in issues))
         self.assertEqual(self.run_check("--json", "--format", "junit")[0], 2)
 
-    def test_an_empty_change_is_not_called_docs_only(self) -> None:
-        _, out = self.run_check("--json")
-        self.assertFalse(json.loads(out)["narrowed"])
+    def test_an_empty_change_reads_nothing_and_says_so_plainly(self) -> None:
+        _, out = self.run_check()
+        self.assertIn("This change adds no drift.", out)
 
     def test_staged_removal_blocks(self) -> None:
         (self.root / "a.py").write_text("def keep_name():\n    pass\n", encoding="utf-8")
@@ -1918,7 +1954,7 @@ class SuspectTest(TempRepo):
         stamp = f"{self.when} +0000"
         env = {**os.environ, "GIT_COMMITTER_DATE": stamp, "GIT_AUTHOR_DATE": stamp}
         for args in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c",
-                                    f"core.hooksPath={os.devnull}", "commit", "-q", "-m", msg]):
+                                    f"core.hooksPath={os.devnull}", "-c", "commit.gpgsign=false", "commit", "-q", "-m", msg]):
             subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True, env=env)
 
     def setUp(self) -> None:

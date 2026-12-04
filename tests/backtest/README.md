@@ -1,6 +1,6 @@
 # Backtest gates
 
-Release gates that run Gage against real repositories at pinned commits. They need the network on first use and take minutes, so they stay out of the unit suite: nothing here matches `test*.py`, and `python3 -m unittest discover -s tests` never imports it. They need bash 4 or later, git and python3; on macOS that means Homebrew's bash ahead of `/bin/bash` on the PATH.
+Release gates that run Gage against real repositories at pinned commits. They need the network on first use and take minutes, so they stay out of the unit suite: nothing here matches `test*.py`, and `python3 -m unittest discover -s tests` never imports it. They need bash 4.3 or later, git and python3; on macOS that means Homebrew's bash ahead of `/bin/bash` on the PATH.
 
 Each script clones its corpora into `${XDG_CACHE_HOME:-~/.cache}/gage-backtest`, or into `GAGE_BACKTEST_CACHE` when set, and checks every commit in a throwaway worktree. The clones are full, because the removal walk reads every patch in history.
 
@@ -35,6 +35,14 @@ Passes only when both builds give byte-identical `audit --all --json --unknown` 
 Build A must also match the recorded dates, so two builds wrong in the same way still fail.
 
 `walk-equivalence.sh --selfcheck "python3 src/gage/gage.py"` proves the gate can fail. It runs the two deliberately broken builds in `mutants.py`, one dating every name to its oldest removal and one walking without rename detection. Each must be reported as differing or misdating; a mutant that merely crashes fails the self-check. A must also pass against itself.
+
+## check-equivalence.sh `[gage] [commits per corpus]`
+
+`check` reads only the docs a change can make false. Over the last N non-merge commits of Tempo, Vite, Django and urllib3, forwards (the commit) and backwards (undoing it, which removes what it added), the narrowed check must raise exactly the flags a check reading every doc raises (`GAGE_CHECK_READ_ALL=1`). A run that prints no JSON counts as differing. It needs `jq`. Run it before any change to `check`'s narrowing or to how presence, history or comments are read.
+
+## label-equivalence.sh `[gage] [commits per corpus]`
+
+The same comparison over commits that change a string catalog in Weblate (reStructuredText, `:guilabel:`) and Zulip (MDX, bold), with the label declarations written to each clone's `.git/info/attributes` for the run. It prints every label flag the full read raises, for a person to judge. Run it before any change to `labels`.
 
 ## Adding a control
 

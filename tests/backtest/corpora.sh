@@ -5,7 +5,7 @@
 # blobless clone would fetch each blob on demand.
 # Sets the EXIT trap; a sourcing script that needs its own must call _cleanup from it.
 
-(( BASH_VERSINFO[0] >= 4 )) || { echo "the backtest gates need bash 4 or later" >&2; exit 2; }
+(( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 403 )) || { echo "the backtest gates need bash 4.3 or later" >&2; exit 2; }
 
 BACKTEST_CACHE=${GAGE_BACKTEST_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/gage-backtest}
 declare -A CORPUS_URL=(
@@ -14,6 +14,8 @@ declare -A CORPUS_URL=(
   [django]=https://github.com/django/django.git
   [tempo]=https://github.com/grafana/tempo.git
   [vite]=https://github.com/vitejs/vite.git
+  [weblate]=https://github.com/WeblateOrg/weblate.git
+  [zulip]=https://github.com/zulip/zulip.git
 )
 _WORKTREES=()
 

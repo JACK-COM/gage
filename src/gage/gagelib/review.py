@@ -29,7 +29,9 @@ project you do not own.
    If the run says ast-grep is not installed, install it first: without it,
    code comments go unread and keep the names they cite live.
    On an unfamiliar repository, read `gage scope` first. It lists the docs a
-   run leaves out and why.
+   run leaves out and why, and the string catalogs and label markers declared.
+   If the docs quote interface text and `gage scope` lists no catalog, say
+   the labels went unchecked.
 
 3. Sort before you judge
    Group findings by `commit`. One commit dating dozens of names is usually a
@@ -42,6 +44,9 @@ project you do not own.
      `gage scope PATH --mark history` on that path and rerun.
    - It deleted an old doc tree (LaTeX, Texinfo, SGML) or backups (.bak,
      .orig): Gage leaves these out already. Report the commit as a Gage bug.
+   - It is a translation sync that dated an interface label: the catalog
+     dropped the string then, and the interface may have changed earlier.
+     Find the replacement label in the current interface strings.
    Fix the scope, rerun, then judge what remains.
 
 4. Judge each remaining finding
@@ -52,7 +57,8 @@ project you do not own.
    arguable   The doc narrates past behaviour, or the name survives in a
               private or renamed form the reader could still find.
    noise      A placeholder (foo, your_func, app1, date2), an example name, a
-              prefix pattern (PyMapping_), or another system's API.
+              prefix pattern (PyMapping_), another system's API, or a marked
+              word that names an element rather than quoting its label.
    A doc that already says the name was removed is not drift, even when the
    removal note sits on a nearby line. Cite the note.
    Internals docs, design notes and contributor guides drift most. Tutorials

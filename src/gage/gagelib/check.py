@@ -11,11 +11,14 @@ a removal the doc line itself notes ("`X` is removed"), and a deletion a bare na
 `values.yaml` may or may not mean."""
 from __future__ import annotations
 
-from collections.abc import Callable
+import os
+import posixpath
+import re
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import audit, history, params, repo, resolve, scope, structure, where
+from . import audit, history, labels, params, repo, resolve, scope, structure, where
 from . import mentions as mentions_mod
 
 
@@ -28,7 +31,7 @@ class Flag:
 
     @property
     def blocking(self) -> bool:
-        return self.reason in ("removed-here", "cites-drift", "param-gone")
+        return self.reason in ("removed-here", "cites-drift", "param-gone", "label-gone")
 
 
 @dataclass(frozen=True)
@@ -43,7 +46,9 @@ class CheckResult:
     unread_formats: list[str] = field(default_factory=list)
     selection: where.Selection | None = None  # what `--where` chose, on either side of the change
     emptied: bool = False  # `--where` matched docs at the base and none at the head
-    narrowed: bool = False  # the change touched only docs, adding or editing them, so only they were read
+    narrowed: bool = False  # only the docs the change touches or that cite what it removed were read
+    considered: int = 0     # the docs in scope before that narrowing
+    labels: labels.Summary = field(default_factory=labels.Summary)  # UI labels read, when declared
     history_cut: int | None = None  # an added name went undated within this many newest commits
     structure: bool = True  # ast-grep was on PATH, so comments were checked and a name only they hold was not live
 
@@ -113,7 +118,7 @@ def _kept_on_rewrite(root: Path, base: str, base_files: set[str], candidates: li
         d, segs = f.mention.doc, set(f.mention.segments)
         if not any(segs <= c or c <= segs for c in cited.get(d, [])):
             continue
-        lines = head_texts.get(d, "").splitlines()
+        lines = head_texts.get(d, "").split("\n")
         line = lines[f.mention.line - 1] if 0 < f.mention.line <= len(lines) else ""
         if " ".join(line.split()) in flat[d]:
             continue  # the words were already there; only the wrapping changed
@@ -160,6 +165,79 @@ def _params_gone(root: Path, base: str, head_texts: dict[str, str], added: dict[
 # walks every commit to learn that, so a check reads this many of the newest by default.
 CHECK_HISTORY = 20_000
 
+# A change to one of these files changes what Gage reads or how a path resolves, so every
+# doc is read.
+SCOPE_FILES = frozenset({".gitattributes", ".gitignore", ".gitmodules", "conf.py", "locket.json"})
+# Past this many removed identifiers (a vendored tree deleted), searching for them costs
+# more than reading every doc.
+MAX_REMOVED = 50_000
+# Set to read every doc in scope, for the gate proving the narrowing loses nothing.
+READ_ALL_ENV = "GAGE_CHECK_READ_ALL"
+
+
+def could_go_false(root: Path, base: str, head: str, tracked: list[str]) -> set[str] | None:
+    """The files a change from `base` to `head` can make false, or None for every one. A doc
+    goes false only when it changes or when the code loses what it cites: a name, which
+    resolves against code alone, or a path. So the reach is the files the change touches,
+    the files at `head` that name an identifier its removed lines held and the code no
+    longer has, those naming a path it deleted or a directory that went with it, or one
+    its removed lines quoted that the code no longer does, and those quoting a label it
+    took out of the interface."""
+    if os.environ.get(READ_ALL_ENV):
+        return None
+    touched = {p for _, p in repo.changed(root, base, head)}
+    gone_paths = repo.deleted_paths(root, base, head)
+    if any(posixpath.basename(p) in SCOPE_FILES for p in touched | set(gone_paths)):
+        return None
+    removed = repo.removed_lines(root, base, head, audit.CODE_ONLY)
+    words = {w for _, text in removed for w in repo.WORD.findall(text)}
+    for p in gone_paths:  # a module can live only as a file or directory name
+        words.update(repo.WORD.findall(p))
+    if len(words) > MAX_REMOVED:
+        return None
+    live = repo.present(root, words, exclude=audit.CODE_ONLY, rev=head)
+    live -= structure.comment_only(root, live, head, audit.CODE_ONLY)
+    reach = set(touched)
+    for files in repo.word_files(root, words - live, head, ()).values():
+        reach |= files
+    here, dirs = set(tracked), resolve.dirs_of(set(tracked))
+    literals: set[str] = set()
+    for p in gone_paths:
+        if p in here:
+            continue  # a file that changed type keeps its path
+        literals |= {p, posixpath.basename(p)}
+        d = posixpath.dirname(p)
+        while d and d not in dirs:
+            literals |= {d, posixpath.basename(d)}
+            d = posixpath.dirname(d)
+    # A path the code quotes is live while it does (a runtime file nobody tracks), so one a
+    # removed line quoted that the code no longer holds goes false with no file deleted.
+    quoted = quoted_paths(text for _, text in removed)
+    if len(quoted) > MAX_REMOVED:
+        return None
+    literals |= quoted - structure.present(root, quoted, exclude=audit.CODE_ONLY, whole_word=False, rev=head)
+    for files in repo.literal_files(root, literals, head, ()).values():
+        reach |= files
+    return reach | labels.exposed(root, base, head, removed, tracked)
+
+
+_PATHISH = re.compile(r"[\w.@+~-]+(?:/[\w.@+~-]+)+/?|[\w@+~-][\w.@+~-]*\.[A-Za-z]\w*")
+
+
+def quoted_paths(lines: Iterable[str]) -> set[str]:
+    """Every path a doc could cite that `lines` hold as text: each path-shaped run and each
+    stretch of its segments that reads as a path, as `config/app.yml` holds `app.yml`."""
+    out: set[str] = set()
+    for line in lines:
+        for run in _PATHISH.findall(line):
+            parts = run.strip("/").split("/")
+            for i in range(len(parts)):
+                for j in range(i + 1, len(parts) + 1):
+                    sub = "/".join(parts[i:j])
+                    if j < len(parts) or mentions_mod.classify(sub) == "path":
+                        out.add(sub)
+    return out
+
 
 def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...] = (),
         comments: bool = True, full_history: bool = False) -> CheckResult:
@@ -180,21 +258,20 @@ def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...
         if not docs:   # nothing to read: the caller judges the empty selection without the walk
             return CheckResult(root, base, head, [], [], left_out, scope.unread(tracked, sel), chosen, emptied,
                                structure=structure.available())
-    change = repo.changed(root, base, head)
-    # A change that only adds or edits docs leaves every other doc as true as it was: names
-    # resolve against code alone, and no path any doc cites went away. Only its docs are read.
-    narrowed = bool(change) and all(scope.is_doc(p) and s in ("A", "M") for s, p in change)
-    if narrowed:
-        mine = {p for _, p in change}
-        docs = [d for d in docs if d in mine]
+    considered = len(docs)
+    exposed = could_go_false(root, base, head, tracked)
+    narrowed = exposed is not None
+    if exposed is not None:
+        docs = [d for d in docs if d in exposed]
     found: list[mentions_mod.Mention] = []
     for doc in docs:
         if doc in texts:
             found.extend(mentions_mod.extract(doc, texts[doc]))
     added = repo.added_lines(root, base, head, scope.DOC_GLOBS)
-    if comments and structure.available() and not narrowed:
+    if comments and structure.available():
         # A code comment is a doc the code carries: its backticked names resolve like a doc's.
-        code = [p for p in structure.own_code(root, head) if sel.is_whole_repo() or scope.under(p, sel.paths)]
+        code = [p for p in structure.own_code(root, head) if (sel.is_whole_repo() or scope.under(p, sel.paths))
+                and (exposed is None or p in exposed)]
         code_texts = repo.read_many(root, code, head)
         found += structure.mentions_in(code_texts)
         texts = {**texts, **code_texts}
@@ -235,11 +312,17 @@ def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...
             flags.append(Flag(f, "cites-drift"))
         elif on_added and f.kind in ("unknown-name", "unknown-own", "unknown-in-tree", "unknown-path"):
             flags.append(Flag(f, "added-unknown"))
-    if comments and structure.available() and not narrowed:
+    if comments and structure.available():
         flags += _params_gone(root, base, code_texts, added)
+    _, label_flags, label_summary = labels.in_change(root, base, head, docs, lambda ps: repo.read_many(root, ps, head),
+                                                     added, limit)
+    flags = [fl for fl in flags if (fl.finding.mention.doc, fl.finding.mention.line, fl.finding.mention.text)
+             not in label_summary.spans or fl.finding.mention.kind not in ("name", "path")]
+    flags += [Flag(f, reason) for f, reason in label_flags]
     cut = None
     if limit is not None and any(fl.reason == "added-unknown" for fl in flags) and (
             history.longer_than(root, limit, head) or any(history.longer_than(n.root, limit) for n in subs)):
         cut = limit
     return CheckResult(root, base, head, docs, flags, left_out, scope.unread(tracked, sel), chosen, emptied,
-                       structure=structure.available(), narrowed=narrowed, history_cut=cut)
+                       structure=structure.available(), narrowed=narrowed, history_cut=cut,
+                       considered=considered, labels=label_summary)

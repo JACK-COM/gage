@@ -15,7 +15,7 @@ from . import _languages
 from .mentions import Mention
 from .model import Change, Facts
 
-DRIFTED = ("removed-name", "removed-path", "stale-param")
+DRIFTED = ("removed-name", "removed-path", "stale-param", "removed-label")
 # A name a doc invents to stand for any name: metasyntactic (`foo`, `spam`), the reader's own
 # (`your_func`, `MyModel`), or a numbered generic (`app1`, `date2`). Live in the code, it is
 # live like any name; absent, it is the doc's example, and once in history it is shown for a

@@ -13,6 +13,7 @@ from .where import describe
 
 if TYPE_CHECKING:
     from .audit import AuditResult
+    from . import labels
     from .check import CheckResult, Flag
     from .model import Change
     from .resolve import Finding
@@ -44,6 +45,10 @@ def _why(f: Finding, never: str = "never in this repository") -> str:
         return f"this repository's own package `{f.mention.text.split('.', 1)[0]}` never had {f.missing}"
     if f.kind == "unknown-in-tree":
         return f"{never}, though {posixpath.dirname(f.mention.text.rstrip('/'))}/ is"
+    if f.kind == "removed-label" and c:
+        return f"left the interface's catalogs in {_at(c)} ({c.date})"
+    if f.kind == "unknown-label":
+        return "was never interface text as written: emphasis, another product's text, or a typo"
     if f.kind == "stale-param":
         return f"is not a parameter of `{f.function}`, which the doc describes"
     if f.kind == "commented-name":
@@ -53,6 +58,15 @@ def _why(f: Finding, never: str = "never in this repository") -> str:
     if never.startswith("never"):
         return f"{part}was {never}" if part else never
     return f"{part}{never}" if part else never
+
+
+def label_lines(s: labels.Summary) -> list[str]:
+    """What a run read for UI labels, when docs declare them, and every value it refused."""
+    out = [f"UI labels: {s.labels} in {s.docs} doc{'s' * (s.docs != 1)} marking them (gage-label), against "
+           f"{s.catalogs} catalog{'s' * (s.catalogs != 1)} of {s.strings:,} strings (gage-catalog)"] if s.docs else []
+    if s.docs and not s.catalogs:
+        out.append("No file is marked gage-catalog, so every label reads as in no catalog: mark the catalogs.")
+    return out + [f"Not read as labels: {e}" for e in s.errors]
 
 
 def _at(c: Change) -> str:
@@ -150,11 +164,12 @@ def text(r: AuditResult, unknown: bool = False) -> str:
     own = [f for f in r.findings if f.kind in ("unknown-own", "unknown-in-tree") and not f.mention.noisy]
     assembled = [f for f in r.findings if f.kind == "unknown-built" and not f.mention.noisy]
     commented = [f for f in r.findings if f.kind == "commented-name" and not f.mention.noisy]
+    unlabeled = [f for f in r.findings if f.kind == "unknown-label"]
     noisy = [f for f in r.findings if f.mention.noisy]
     out = [f"gage audit: {len(r.docs)} docs, {len(r.mentions)} mentions in {r.root}"
            + (f", resolved against {', '.join(map(str, r.against))} too" if r.against else ""),
            *selection_lines(r.selection), *_history_note(r.history_left_out), *_reach_note(r), *_against_note(r),
-           *([] if r.structure else [NO_AST_GREP])]
+           *label_lines(r.labels), *([] if r.structure else [NO_AST_GREP])]
     never_in = _never(r)
     out += _section("Drifted: the code had it, the docs still say it", drift)
     out += _section("Possibly built at runtime: check by hand", generated)
@@ -175,6 +190,10 @@ def text(r: AuditResult, unknown: bool = False) -> str:
     elif never:
         out += ["", f"{never_in[0].upper()}{never_in[1:]}: {len(never)} names, mostly other systems' or typos; "
                     "--unknown lists them."]
+    if unknown:
+        out += _section("Never interface text as written: emphasis, another product's text, or a typo", unlabeled)
+    elif unlabeled:
+        out += ["", f"Never interface text as written: {len(unlabeled)} labels; --unknown lists them."]
     if commented and not unknown:
         out += ["", f"Held only in code comments: {len(commented)} names, mostly concepts the comments discuss; "
                     "--unknown lists them."]
@@ -217,6 +236,7 @@ def as_json(r: AuditResult) -> str:
         "structure": r.structure,
         "against_docs": {d: [str(p) for p in ps] for d, ps in sorted(r.against_docs.items())},
         "against_errors": r.against_errors,
+        "labels": _labels_json(r.labels),
         "suspects": None if r.suspects is None else [{
             "doc": s.mention.doc, "line": s.mention.line, "text": s.mention.text,
             "defined_in": s.definition.path, "defined_line": s.definition.start,
@@ -273,6 +293,8 @@ CHECK_WHY = {
     "removed-unplaced": "this change deletes {missing} deep in the tree, and the doc gives no parent directory, so it may mean another",
     "ambiguous-path": "added by this change, but {why}",
     "param-gone": "this change leaves the doc naming {missing}, which `{function}` no longer takes",
+    "label-gone": "this change takes {missing} out of every catalog, and the doc still names it",
+    "label-unknown": "added by this change, and {missing} was never interface text as written",
 }
 
 
@@ -294,9 +316,9 @@ def check_text(r: CheckResult) -> str:
     warn = sorted((fl for fl in r.flags if not fl.blocking), key=lambda fl: (fl.finding.mention.doc, fl.finding.mention.line))
     head = "staged changes" if r.head == ":" else r.head[:9]
     out = [f"gage check: {head} against {r.base[:9]}, {len(r.docs)} docs",
-           *(["The change only adds or edits docs, so only they were read: nothing else could go false."]
-             if r.narrowed else []),
-           *selection_lines(r.selection), *_history_note(r.history_left_out),
+           *([f"Judged {len(r.docs)} of {r.considered} docs: only those the change touches or that cite what "
+              "it removed could go false."] if r.narrowed and r.considered > len(r.docs) else []),
+           *selection_lines(r.selection), *_history_note(r.history_left_out), *label_lines(r.labels),
            *([] if r.structure else [NO_AST_GREP, "A change that leaves a removed name only in a comment "
                                      "passes here, and blocks where ast-grep is installed."])]
     if r.selection and r.selection.doubt:
@@ -313,13 +335,15 @@ def check_text(r: CheckResult) -> str:
         out += ["", f"A name above under \"Check by hand\" was not found in the newest {r.history_cut:,} commits; "
                     "one removed before them is drift. `--full-history` dates it, and blocks if it is."]
     out += _unread_note(r.unread_formats)
-    if not r.docs and r.narrowed:
-        out += ["", "This change touches no doc in scope, so it adds no drift."]
-    elif not r.docs:
+    if not r.docs and not r.narrowed:
         out += ["", "No docs read, so nothing was checked."]
     elif not r.blocking:
         out += ["", "This change adds no drift" + (" to the docs read." if r.unread_formats else ".")]
     return "\n".join(out)
+
+
+def _labels_json(s: labels.Summary) -> dict[str, object]:
+    return {"docs": s.docs, "labels": s.labels, "catalogs": s.catalogs, "strings": s.strings, "errors": s.errors}
 
 
 def check_json(r: CheckResult) -> str:
@@ -330,7 +354,9 @@ def check_json(r: CheckResult) -> str:
         "emptied": r.emptied,
         "structure": r.structure,
         "narrowed": r.narrowed,
+        "considered": r.considered,
         "history_cut": r.history_cut,
+        "labels": _labels_json(r.labels),
         "blocking": r.blocking,
         "flags": [{
             "doc": fl.finding.mention.doc, "line": fl.finding.mention.line, "text": fl.finding.mention.text,

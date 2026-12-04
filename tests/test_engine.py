@@ -321,7 +321,10 @@ class AuditFixtureTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             r = audit.run(fixture.build(Path(d)), scope.Scope(), noisy=True)
         pick = lambda keep: {(f.mention.doc, f.mention.text) for f in r.findings if keep(f)}  # noqa: E731
-        self.assertEqual(pick(lambda f: f.certain and f.kind != "stale-param"), fixture.EXPECTED_DRIFT)
+        self.assertEqual(pick(lambda f: f.certain and f.kind not in ("stale-param", "removed-label")),
+                         fixture.EXPECTED_DRIFT)
+        self.assertEqual(pick(lambda f: f.kind == "removed-label"), fixture.EXPECTED_LABEL)
+        self.assertEqual(pick(lambda f: f.kind == "unknown-label"), fixture.EXPECTED_LABEL_UNKNOWN)
         self.assertEqual(pick(lambda f: f.kind == "stale-param"),
                          fixture.EXPECTED_STALE if structure.available() else set())
         self.assertEqual(pick(lambda f: f.kind in ("unknown-name", "unknown-path") and not f.mention.noisy),

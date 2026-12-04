@@ -9,7 +9,7 @@
 
 *Stand by what you wrote.* One piece of [the Panoply](https://github.com/JACK-COM/homebrew-panoply).
 
-A gage was the glove a knight threw down as a pledge to stand by his word. Gage holds a repository's docs to theirs: it reports names and file paths present in docs after code dropped them. As a pre-commit hook or a CI step, it stops a commit or pull request from increasing the divergence between code and docs. It works with your existing git repository.
+A gage was the glove a knight threw down as a pledge to stand by his word. Gage holds a repository's docs to theirs: it reports names and file paths present in docs after code dropped them, and interface labels docs still quote after the interface dropped them. As a pre-commit hook or a CI step, it stops a commit or pull request from increasing the divergence between code and docs. It works with your existing git repository.
 
 **[Read the Gage guide](https://github.com/JACK-COM/homebrew-panoply/blob/main/docs/gage/README.md)**: when to use it, the first five minutes, what each finding means, guarding commits and pull requests, and troubleshooting.
 
@@ -39,6 +39,7 @@ Gage reads Markdown, MDX and reStructuredText docs and, with ast-grep, the comme
 - `structure` is the only module that runs ast-grep, through `_languages`, panoply-lib's language table
 - `suspects` lists the doc lines whose cited signature changed after them
 - `params` finds docstrings naming a parameter the function beneath no longer takes
+- `labels` checks the interface text docs mark against the string catalogs `.gitattributes` declares
 - `locketroles` is the only module that runs `locket`, to learn a memory store's ledgers
 - `resolve` sorts each mention into a finding
 - `audit` and `check` are the two verbs
