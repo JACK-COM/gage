@@ -614,16 +614,23 @@ def _has_pcre(root: Path) -> bool:
     return b"Perl-compatible" not in run.stderr
 
 
+def _alternation(words: Iterable[str], whole_word: bool) -> str:
+    """`words` as one PCRE alternation. The lookarounds are `-w`'s own rule, and unlike `-w`
+    they let a failed alternative backtrack into a longer one at the same place. Plain text
+    has no such retry: PCRE takes the first alternative that matches and `-F` the longest,
+    so the longest goes first, or `ab` hides `abc` in `abcd`. An empty word is dropped,
+    since an empty alternative makes `-P -o` report nothing for the whole batch."""
+    body = "|".join(re.escape(w) for w in sorted((w for w in words if w), key=lambda w: (-len(w), w)))
+    return f"(?<![A-Za-z0-9_])(?:{body})(?![A-Za-z0-9_])" if whole_word else f"(?:{body})"
+
+
 def _grep_any(root: Path, words: list[str], whole_word: bool, rev: str | None,
               exclude: Iterable[str], own: bool) -> set[str]:
     """Which of `words` `git grep -o` reports. git tries every `-F` pattern on every line
     in turn, so a thousand names over a large repository ran for most of an hour; one
-    PCRE alternation runs in seconds. The lookarounds are `-w`'s own rule, and unlike
-    `-w` they let a failed alternative backtrack into a longer one at the same place."""
+    PCRE alternation runs in seconds."""
     if _has_pcre(root):
-        body = "|".join(re.escape(w) for w in words)
-        pattern = f"(?<![A-Za-z0-9_])(?:{body})(?![A-Za-z0-9_])" if whole_word else f"(?:{body})"
-        args, stdin = ["-I", "-h", "-o", "-P", "-e", pattern], None
+        args, stdin = ["-I", "-h", "-o", "-P", "-e", _alternation(words, whole_word)], None
     else:
         args, stdin = ["-I", "-h", "-o", "-F", "-f", "-"] + (["-w"] if whole_word else []), "\n".join(words) + "\n"
     out = _git(root, "grep", *args, *_at(rev), *_pathspec(exclude, own=own), ok=(0, 1), stdin=stdin)
@@ -665,17 +672,17 @@ def word_files(root: Path, words: Iterable[str], rev: str | None, exclude: Itera
 
     def query(batch: list[str]) -> tuple[list[str], str | None]:
         if pcre:
-            body = "|".join(re.escape(w) for w in batch)
-            pattern = f"(?<![A-Za-z0-9_])(?:{body})(?![A-Za-z0-9_])" if whole_word else f"(?:{body})"
-            return ["-P", "-e", pattern], None
+            return ["-P", "-e", _alternation(batch, whole_word)], None
         args, stdin = _fixed(batch)
         return args + (["-w"] if whole_word else []), stdin
     return _only_matching(root, words, query, rev, _pathspec(exclude, own=own), plain=not whole_word)
 
 
 def literal_files(root: Path, literals: Iterable[str], rev: str | None, exclude: Iterable[str]) -> dict[str, set[str]]:
-    """For each of `literals` (plain text), the tracked files outside `exclude` holding it."""
-    return _only_matching(root, literals, _fixed, rev, _pathspec(exclude), plain=True)
+    """For each of `literals` (plain text), the tracked files outside `exclude` holding it.
+    One PCRE alternation where git has PCRE: 18 literals over a 598,000-commit tree's files
+    took 5:20 as `-F -f` and 3.7 s as one `-P`."""
+    return word_files(root, literals, rev, exclude, whole_word=False)
 
 
 def grep_lines(root: Path, args: Iterable[str], rev: str | None, exclude: Iterable[str]) -> set[str]:

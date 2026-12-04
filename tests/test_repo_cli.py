@@ -234,6 +234,38 @@ class BatchedGrepTest(TempRepo):
                          {"app.py", "lib.py"})
         self.assertEqual(repo.literal_files(self.root, both, None, [])["results.html"], {"app.py", "lib.py"})
 
+    def test_a_text_that_starts_a_longer_one_does_not_hide_it(self) -> None:
+        # PCRE takes the first alternative that matches at a place, `-F` the longest: in
+        # sorted order `ab` once hid `abc` in `abcd`, with PCRE only.
+        self.commit({"a.py": "x = 'abcd'\n"})
+        for pcre in (True, False) if repo._has_pcre(self.root) else (False,):
+            with self.subTest(pcre=pcre), mock.patch.object(repo, "_has_pcre", return_value=pcre):
+                self.assertEqual(repo.literal_files(self.root, ["ab", "abc"], None, []),
+                                 {"ab": {"a.py"}, "abc": {"a.py"}})
+                self.assertEqual(repo.word_files(self.root, ["ab", "abc"], None, [], whole_word=False)["abc"],
+                                 {"a.py"})
+
+    def test_an_empty_literal_does_not_blank_its_batch(self) -> None:
+        self.commit({"a.py": "x = 'abc'\n"})
+        self.assertEqual(repo.literal_files(self.root, ["", "abc"], None, []).get("abc"), {"a.py"})
+
+    def test_literals_take_one_pcre_alternation_where_git_has_pcre(self) -> None:
+        # One `-P` per batch, never `-F -f`: see `literal_files`.
+        self.commit({"a.py": "x = 1\n"})
+        if not repo._has_pcre(self.root):
+            self.skipTest("this git has no PCRE")
+        real = repo._git
+        seen: list[tuple[str, ...]] = []
+
+        def spy(root: Path, *args: str, **kw: object) -> bytes:
+            seen.append(args)
+            return real(root, *args, **kw)
+        with mock.patch.object(repo, "_git", spy):
+            repo.literal_files(self.root, ['"a"', '"b"'], None, [])
+        greps = [a for a in seen if a[0] == "grep"]
+        self.assertTrue(greps)
+        self.assertTrue(all("-P" in a and "-F" not in a for a in greps), greps)
+
     def test_many_batches_find_what_one_batch_does(self) -> None:
         words = [f"name_{i:03d}" for i in range(130)]
         self.commit({"a.py": "\n".join(f'{w} = "{w}"' for w in words[::2]) + "\n", "b.txt": words[3] + "\n"})
