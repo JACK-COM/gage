@@ -149,6 +149,8 @@ def cmd_check(a: argparse.Namespace) -> int:
            "text": report.check_text}[form](result))
     if result.flags and form == "text":
         print(f"\n{review.FOOTER}")
+    if result.history_cut and form != "text":  # the text report carries it; a CI log reads stderr
+        print(f"gage: {report.window_note(result.history_cut)}", file=sys.stderr)
     return 1 if result.blocking else 0
 
 

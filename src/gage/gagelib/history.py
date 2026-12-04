@@ -16,12 +16,11 @@ from . import repo
 from .model import Change
 
 
-# The removal walk reads the newest SERIAL_FIRST commits alone, then splits what remains
-# across this many git processes at most, never into slices under MIN_CHUNK commits,
-# where a process's start-up outweighs its share.
+# The removal walk reads history in chunks of CHUNK commits, newest first, with this many
+# git processes at most taking the next chunk as each finishes: a name removed recently
+# costs a chunk or two, and one never held costs the whole history over MAX_WALKERS.
 MAX_WALKERS = 8
-MIN_CHUNK = 2000
-SERIAL_FIRST = 1000
+CHUNK = 2000
 
 
 def removals(root: Path, words: Iterable[str], exclude: Iterable[str], rev: str | None = repo.WORKTREE,
@@ -45,18 +44,12 @@ def removals(root: Path, words: Iterable[str], exclude: Iterable[str], rev: str 
     if start is None or not words:
         return {}
     spec = repo._pathspec(exclude, own=True)
+    # Listed bare: a pathspec makes `rev-list` diff every commit's tree, which the walk does
+    # again (46 seconds of 81 for Zulip's full walk). A commit outside the code shows no diff.
+    cap = [] if limit is None else ["-n", str(limit)]
+    commits = repo._git(root, "rev-list", *cap, *start).decode().split()
     claimed: dict[str, tuple[int, Change]] = {}
-    lock, stop = threading.Lock(), threading.Event()
-    # Most names left the code recently, so the newest SERIAL_FIRST commits are walked
-    # alone first; listing the whole history to slice it costs CPython 96 seconds.
-    first = SERIAL_FIRST if limit is None else min(SERIAL_FIRST, limit)
-    seen = _walk(root, [*start, "-n", str(first)], spec, None, set(words), 0, claimed, lock, stop)
-    pending = set(words) - set(claimed)
-    if pending and seen >= first and (limit is None or limit > first):
-        cap = [] if limit is None else ["-n", str(limit)]
-        commits = repo._git(root, "rev-list", *cap, *start, *spec).decode().split()[first:]
-        if commits:  # `git log --no-walk --stdin` given nothing walks HEAD instead
-            _walk_slices(root, spec, commits, pending, claimed, lock, stop)
+    _walk_chunks(root, spec, commits, set(words), claimed)
     return _mark_vendored(root, {w: change for w, (_, change) in claimed.items()})
 
 
@@ -86,24 +79,34 @@ def _mark_vendored(root: Path, dated: dict[str, Change]) -> dict[str, Change]:
     return out
 
 
-def _walk_slices(root: Path, spec: list[str], commits: list[str], words: set[str],
-                 claimed: dict[str, tuple[int, Change]], lock: threading.Lock, stop: threading.Event) -> None:
-    """Walk `commits` in contiguous slices of git's own order, one git process each: a
-    word's answer is the newest slice that removed it, so the result is the serial walk's.
-    One slice's failure, or an interrupt, stops the rest."""
-    chunks = max(1, min(os.cpu_count() or 1, MAX_WALKERS, len(commits) // MIN_CHUNK))
-    size = -(-len(commits) // chunks)
+def _walk_chunks(root: Path, spec: list[str], commits: list[str], words: set[str],
+                 claimed: dict[str, tuple[int, Change]]) -> None:
+    """Walk `commits` in chunks of git's own order, newest first, each worker taking the next
+    chunk as it finishes. A word's answer is the newest chunk that removed it, so the result
+    is the serial walk's; a chunk older than every word's claim is never started. One
+    chunk's failure, or an interrupt, stops the rest."""
+    chunks = [commits[i:i + CHUNK] for i in range(0, len(commits), CHUNK)]
+    lock, stop = threading.Lock(), threading.Event()
+    taken = iter(range(len(chunks)))
     errors: list[BaseException] = []
 
-    def run(k: int) -> None:
+    def run() -> None:
         try:
-            _walk(root, ["--no-walk=unsorted", "--stdin"], spec, "\n".join(commits[k * size:(k + 1) * size]) + "\n",
-                  words, k + 1, claimed, lock, stop)
+            while not stop.is_set():
+                with lock:
+                    k = next(taken, None)
+                    # claims only move newer, so a chunk with nothing left has no successor with any
+                    todo = set() if k is None else {w for w in words if claimed.get(w, (k + 1,))[0] > k}
+                if not todo or k is None:
+                    return
+                _walk(root, ["--no-walk=unsorted", "--stdin"], spec, "\n".join(chunks[k]) + "\n",
+                      todo, k, claimed, lock, stop)
         except BaseException as e:  # re-raised below, on the caller's thread
             errors.append(e)
             stop.set()
 
-    threads = [threading.Thread(target=run, args=(k,), daemon=True) for k in range(chunks)]
+    threads = [threading.Thread(target=run, daemon=True)
+               for _ in range(max(1, min(os.cpu_count() or 1, MAX_WALKERS, len(chunks))))]
     try:
         for t in threads:
             t.start()
@@ -117,9 +120,9 @@ def _walk_slices(root: Path, spec: list[str], commits: list[str], words: set[str
 
 def _walk(root: Path, revs: list[str], spec: list[str], stdin: str | None, words: set[str], k: int,
           claimed: dict[str, tuple[int, Change]], lock: threading.Lock, stop: threading.Event) -> int:
-    """One slice's walk, numbered `k` (lower is newer): each of `words` dated to the newest
+    """One chunk's walk, numbered `k` (lower is newer): each of `words` dated to the newest
     commit here whose diff removed a line holding it, recorded in `claimed` unless a newer
-    slice holds it. Stops when every word is dated here or newer, or at `stop`. Returns
+    chunk holds it. Stops when every word is dated here or newer, or at `stop`. Returns
     the number of commits read."""
     pending = set(words)
     sha = date = ""

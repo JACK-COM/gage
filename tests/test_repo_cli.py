@@ -1252,20 +1252,21 @@ class RuntimeBuiltTest(TempRepo):
             cli.main(["audit", "--all", "--json", "--unknown", "--root", str(self.root)])
         self.assertEqual([f["kind"] for f in json.loads(out.getvalue())["findings"]], ["unknown-name"])
 
-    def test_a_sliced_walk_dates_every_word_as_the_serial_walk_does(self) -> None:
+    def test_a_chunked_walk_dates_every_word_as_the_serial_walk_does(self) -> None:
         words = [f"name_{i}" for i in range(12)]
         for n in range(30):
             live = [w for i, w in enumerate(words) if (n // (i + 1)) % 2 == 0]
             self.commit({"app/x.py": "".join(f"{w} = 1\n" for w in live) + f"step = {n}\n"}, f"c{n}")
         self.commit({"app/x.py": "step = 99\n"}, "last")
-        serial = history.removals(self.root, words, [], None)
-        saved = (history.SERIAL_FIRST, history.MIN_CHUNK, history.MAX_WALKERS)
+        saved = (history.CHUNK, history.MAX_WALKERS)
         try:
-            for first, chunk, walkers in ((1, 1, 8), (3, 2, 3), (5, 4, 16)):
-                history.SERIAL_FIRST, history.MIN_CHUNK, history.MAX_WALKERS = first, chunk, walkers
-                self.assertEqual(history.removals(self.root, words, [], None), serial, (first, chunk, walkers))
+            history.CHUNK, history.MAX_WALKERS = 10_000, 1   # one chunk, one walker: the serial walk
+            serial = history.removals(self.root, words, [], None)
+            for chunk, walkers in ((1, 8), (2, 3), (4, 16), (7, 2)):
+                history.CHUNK, history.MAX_WALKERS = chunk, walkers
+                self.assertEqual(history.removals(self.root, words, [], None), serial, (chunk, walkers))
         finally:
-            history.SERIAL_FIRST, history.MIN_CHUNK, history.MAX_WALKERS = saved
+            history.CHUNK, history.MAX_WALKERS = saved
         self.assertEqual(set(serial), set(words))
 
     def test_a_gitignored_nested_repository_is_named(self) -> None:
@@ -1526,12 +1527,16 @@ class CheckTest(TempRepo):
         old = check_mod.CHECK_HISTORY
         check_mod.CHECK_HISTORY = 2
         self.addCleanup(setattr, check_mod, "CHECK_HISTORY", old)
-        code, out = self.run_check("--json")
-        got = json.loads(out)
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = cli.main(["check", "--json", "--root", str(self.root)])
+        got = json.loads(out.getvalue())
         self.assertEqual((code, got["history_cut"]), (0, 2))
-        self.assertEqual([f["reason"] for f in got["flags"]], ["added-unknown"])
-        code, out = self.run_check()
-        self.assertIn("--full-history", out)
+        # undated only because the walk stopped, never "never in this repository", and said on stderr
+        self.assertEqual([f["reason"] for f in got["flags"]], ["added-unwindowed"])
+        self.assertIn("not in the newest 2 commits", err.getvalue())
+        code, text = self.run_check()
+        self.assertIn("--full-history", text)
         code, out = self.run_check("--json", "--full-history")
         self.assertEqual((code, [f["reason"] for f in json.loads(out)["flags"]]), (1, ["cites-drift"]))
         check_mod.CHECK_HISTORY = 50
