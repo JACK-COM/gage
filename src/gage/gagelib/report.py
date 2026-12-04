@@ -290,6 +290,7 @@ CHECK_WHY = {
     "removed-maybe-built": "this change removes {missing} as a literal, but the code still builds names from its parts",
     "added-unknown": "added by this change, and {missing} was never in this repository",
     "added-unwindowed": "added by this change, and {missing} is not in the newest commits read; `--full-history` dates it",
+    "added-shallow": "added by this change, and {missing} is not in this shallow clone's history; a full or treeless clone dates it",
     "removed-noted": "this change removes {missing}, and the doc line notes the removal",
     "removed-foreign": "this change removes {missing}, which no file named for the doc's qualifier held: check whether the doc means it",
     "removed-edited": "this change removes {missing} and rewrites this line, which still cites it, perhaps as another system's name",
@@ -336,6 +337,8 @@ def check_text(r: CheckResult) -> str:
         out += ["", f"Check by hand: {len(warn)}", *(_flag_line(fl) for fl in warn)]
     if r.history_cut:
         out += ["", window_note(r.history_cut)]
+    if r.shallow is not None:
+        out += ["", shallow_note(r.shallow)]
     out += _unread_note(r.unread_formats)
     if not r.docs and not r.narrowed:
         out += ["", "No docs read, so nothing was checked."]
@@ -353,6 +356,12 @@ def window_note(cut: int) -> str:
             "is drift. `--full-history` dates it, and blocks if it is.")
 
 
+def shallow_note(reach: int) -> str:
+    return (f"This clone is shallow: only its newest {reach:,} commits show what they removed, so a name under "
+            "\"Check by hand\" may have left the code earlier. Fetch full history, or clone with "
+            "`--filter=tree:0` and restore the removal cache, to date it.")
+
+
 def check_json(r: CheckResult) -> str:
     return json.dumps({
         "base": r.base, "head": r.head, "docs": len(r.docs), "history_left_out": r.history_left_out,
@@ -363,6 +372,7 @@ def check_json(r: CheckResult) -> str:
         "narrowed": r.narrowed,
         "considered": r.considered,
         "history_cut": r.history_cut,
+        "shallow": r.shallow,
         "labels": _labels_json(r.labels),
         "blocking": r.blocking,
         "flags": [{

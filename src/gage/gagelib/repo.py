@@ -159,6 +159,7 @@ def _globs(globs: Iterable[str], magic: str = "") -> list[str]:
 # git reads attributes from the work tree, never from the commit searched: they cover
 # older commits only while the work tree's .gitattributes still marks those paths.
 _NOT_OWN_ATTRS = ("linguist-vendored", "linguist-vendored=true", "linguist-generated", "linguist-generated=true")
+# An attribute added here changes what the removal walk reads: `_WALK_ATTRS` takes it in.
 _NOT_OWN = tuple(f":(exclude,attr:{a})" for a in _NOT_OWN_ATTRS)
 
 
@@ -368,10 +369,12 @@ def root_commit(root: Path, start: list[str]) -> str:
 
 
 def walk_fingerprint(root: Path) -> str:
-    """What decides a diff's reading beside its commit, as text: every attributes file git
-    reads here (tracked or not, the repository's, the user's and the system's, since the
-    walk's pathspec weighs them) and the configuration that steers attributes and diffs.
-    Paths are relative to `root`, so a clone elsewhere reads the same."""
+    """What decides a diff's reading beside its commit, as text: the lines of every
+    attributes file git reads here (tracked or not, the repository's, the user's and the
+    system's) that set a walk attribute (`_WALK_ATTRS`), and the configuration that steers
+    attributes and diffs. Paths are relative to `root`, so a clone elsewhere reads the same.
+    An attribute the walk or its pathspec starts reading must join `_WALK_ATTRS`, or the
+    cache keeps removals read under the old meaning."""
     found = _git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
                  ":(glob)**/.gitattributes").decode().split("\0")
     named = [(p, root / p) for p in sorted(set(found) - {""})]
@@ -381,8 +384,48 @@ def walk_fingerprint(root: Path) -> str:
     system = _git(root, "var", "GIT_ATTR_SYSTEM", ok=(0, 1, 128, 129)).decode().strip()
     named.append(("system", Path(system) if system else Path("/etc/gitattributes")))
     config = _git(root, "config", "--get-regexp", r"^(diff|attr|core\.attributesfile)\b", ok=(0, 1)).decode()
-    return "\0".join([config, *(f"{name}\0{f.read_text(errors='replace') if f.is_file() else ''}"
-                                 for name, f in named)])
+    texts = [(name, f.read_text(errors="replace") if f.is_file() else "") for name, f in named]
+    macros = _walk_macros([ln for _, t in texts for ln in _attr_lines(t)])
+    kept = [(name, _walk_lines(t, macros)) for name, t in texts]
+    return "\0".join([config, *(f"{name}\0{lines}" for name, lines in kept if lines)])
+
+
+# What a removal walk reads from attributes: the files its pathspec leaves out, and whether a
+# file shows a text diff at all. Declaring another attribute (a gage-label, a gage-catalog)
+# leaves every stored removal true, so it must not start a new walk in the cache.
+_WALK_ATTRS = frozenset({*_NOT_OWN_ATTRS, "diff", "binary"})
+
+
+def _attr_lines(text: str) -> list[list[str]]:
+    """An attributes file's lines as tokens, as git reads them: blanks and comments skipped,
+    leading space ignored."""
+    return [ln.split() for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+
+
+def _attr_name(token: str) -> str:
+    return token.lstrip("-!").split("=", 1)[0]
+
+
+def _walk_macros(lines: list[list[str]]) -> set[str]:
+    """The macros whose expansion sets a walk attribute, directly or through another macro."""
+    defs = {ln[0][len("[attr]"):]: {_attr_name(t) for t in ln[1:]} for ln in lines if ln[0].startswith("[attr]")}
+    found: set[str] = set()
+    while grew := {m for m, body in defs.items() if m not in found and body & (_WALK_ATTRS | found)}:
+        found |= grew
+    return found
+
+
+def _walk_lines(text: str, macros: set[str]) -> str:
+    """The lines of an attributes file that bear on the walk: each setting, unsetting or
+    defining a walk attribute or a macro that expands to one."""
+    keep = []
+    for ln in _attr_lines(text):
+        names = {_attr_name(t) for t in ln[1:]}
+        if ln[0].startswith("[attr]"):
+            names.add(ln[0][len("[attr]"):])
+        if names & (_WALK_ATTRS | macros):
+            keep.append(" ".join(ln))
+    return "\n".join(keep)
 
 
 def history_reach(root: Path, rev: str | None = WORKTREE) -> int | None:

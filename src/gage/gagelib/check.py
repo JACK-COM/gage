@@ -27,7 +27,7 @@ class Flag:
     finding: resolve.Finding
     reason: str      # "removed-here", "cites-drift", "removed-maybe-built", "removed-noted", "removed-foreign",
                      # "removed-edited", "removed-unplaced",
-                     # "ambiguous-path", "added-unknown" or "added-unwindowed"
+                     # "ambiguous-path", "added-unknown", "added-unwindowed" or "added-shallow"
 
     @property
     def blocking(self) -> bool:
@@ -50,6 +50,7 @@ class CheckResult:
     considered: int = 0     # the docs in scope before that narrowing
     labels: labels.Summary = field(default_factory=labels.Summary)  # UI labels read, when declared
     history_cut: int | None = None  # an added name went undated within this many newest commits
+    shallow: int | None = None  # a shallow clone held this many commits that show removals, and an added name went undated
     structure: bool = True  # ast-grep was on PATH, so comments were checked and a name only they hold was not live
 
     @property
@@ -322,6 +323,16 @@ def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...
              not in label_summary.spans or fl.finding.mention.kind not in ("name", "path")]
     flags += [Flag(f, reason) for f, reason in label_flags]
     cut = None
+    # A shallow clone shows no removal before its boundary, so an undated name may have left the
+    # code earlier: never "never in this repository", and no window or --full-history reaches it.
+    shallow = None
+    if any(fl.reason == "added-unknown" and fl.finding.kind in WINDOWED for fl in flags):
+        reaches = [r for r in (repo.history_reach(root, head), *(repo.history_reach(n.root) for n in subs))
+                   if r is not None]
+        if reaches:
+            shallow = min(reaches)
+            flags = [replace(fl, reason="added-shallow") if fl.reason == "added-unknown" and fl.finding.kind in WINDOWED
+                     else fl for fl in flags]
     # A repository the cache answered read all of history, so the window never cut it.
     if limit is not None and any(fl.reason == "added-unknown" and fl.finding.kind in WINDOWED for fl in flags) and (
             (not history.read_whole(root) and history.longer_than(root, limit, head))
@@ -331,5 +342,5 @@ def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...
         flags = [replace(fl, reason="added-unwindowed") if fl.reason == "added-unknown" and fl.finding.kind in WINDOWED
                  else fl for fl in flags]
     return CheckResult(root, base, head, docs, flags, left_out, scope.unread(tracked, sel), chosen, emptied,
-                       structure=structure.available(), narrowed=narrowed, history_cut=cut,
+                       structure=structure.available(), narrowed=narrowed, history_cut=cut, shallow=shallow,
                        considered=considered, labels=label_summary)

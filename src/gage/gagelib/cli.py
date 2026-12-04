@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import sqlite3
 import sys
 import tempfile
 from collections.abc import Callable, Iterable
@@ -21,6 +22,8 @@ from . import (
     audit,
     check,
     fixture,
+    history,
+    removalcache,
     repo,
     report,
     resolve,
@@ -151,6 +154,8 @@ def cmd_check(a: argparse.Namespace) -> int:
         print(f"\n{review.FOOTER}")
     if result.history_cut and form not in _TEXT_FORMS:  # the text report carries it; a CI log reads stderr
         print(f"gage: {report.window_note(result.history_cut)}", file=sys.stderr)
+    if result.shallow is not None and form not in _TEXT_FORMS:
+        print(f"gage: {report.shallow_note(result.shallow)}", file=sys.stderr)
     return 1 if result.blocking else 0
 
 
@@ -160,6 +165,22 @@ _TEXT_FORMS = ("text", "github")
 
 def cmd_help(a: argparse.Namespace) -> int:
     print(review.TEXT)
+    return 0
+
+
+def cmd_cache(a: argparse.Namespace) -> int:
+    """Fill the removal cache for the repository, so a later run reads no history."""
+    where = removalcache.directory()
+    if where is None:
+        raise UsageError(f"{removalcache.ENV} is not set, so there is no cache to fill; "
+                         f"set it to 1 or to a directory")
+    root = find_root(Path(a.root or ".").resolve())
+    try:
+        n = history.fill(root, where, audit.OWN_CODE)
+    except (sqlite3.Error, OSError) as e:
+        print(f"gage: the removal cache in {where} could not be used ({e})", file=sys.stderr)
+        return 2
+    print(f"gage: the removal cache in {where} holds all {n:,} commits of this repository's history")
     return 0
 
 
@@ -486,6 +507,11 @@ def parser() -> argparse.ArgumentParser:
         help="start the repository search here (default: the current directory)",
     )
     sc.set_defaults(fn=cmd_scope)
+    c = sub.add_parser(
+        "cache", help=f"read the history the removal cache lacks, so later runs and CI jobs start warm ({removalcache.ENV})"
+    )
+    c.add_argument("--root", help="start the repository search here (default: the current directory)")
+    c.set_defaults(fn=cmd_cache)
     s = sub.add_parser(
         "selftest", help="offline smoke check: a built-in repository with planted drift"
     )

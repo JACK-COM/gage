@@ -1,18 +1,20 @@
 """The removal cache: every answer it gives is the cold walk's, whatever it read before."""
 from __future__ import annotations
 
+import io
 import os
 import sqlite3
 import sys
 import tempfile
 import unittest
 import unittest.mock
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "gage"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from gagelib import history, removalcache  # noqa: E402
+from gagelib import audit, cli, history, removalcache, repo  # noqa: E402
 from test_repo_cli import TempRepo, git  # noqa: E402
 
 
@@ -94,6 +96,53 @@ class CacheTest(TempRepo):
         with unittest.mock.patch.dict(os.environ, {removalcache.ENV: str(blocked)}):
             self.assertEqual(history.removals(self.root, self.words, [], "HEAD", limit=5), windowed)
             self.assertFalse(history.read_whole(self.root))   # the window applied
+
+    def test_gage_cache_fills_every_walk_so_a_run_reads_no_history(self) -> None:
+        with unittest.mock.patch.dict(os.environ, {"GAGE_CACHE": self.cache.name}):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(cli.main(["cache", "--root", str(self.root)]), 0)
+            self.assertIn("holds all", out.getvalue())
+            with unittest.mock.patch.object(history, "record", side_effect=AssertionError("walked")), \
+                    unittest.mock.patch.object(history, "_parse_paths", side_effect=AssertionError("walked paths")):
+                history.removals(self.root, {"gone_name"}, exclude=audit.OWN_CODE)
+                history.path_changes(self.root)
+        with unittest.mock.patch.dict(os.environ, {"GAGE_CACHE": "0"}), redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.main(["cache", "--root", str(self.root)]), 2)
+
+    def test_a_stale_walk_is_deleted_and_its_space_given_back(self) -> None:
+        path = Path(self.cache.name) / "s.sqlite"
+        store = removalcache.Store(path, "old")
+        store.add([f"{i:040x}" for i in range(20000)],
+                  [(f"{i:040x}", "2026-01-01", {f"word_{i}", f"other_{i}"}) for i in range(20000)])
+        store.db.execute("UPDATE walks SET used = 0")
+        store.db.commit()
+        store.close()
+        full = path.stat().st_size
+        removalcache.Store(path, "new").close()
+        self.assertLess(path.stat().st_size, full * 0.6)   # the commit table stays; the walk's rows go
+
+    def test_only_attributes_the_walk_reads_start_a_new_walk(self) -> None:
+        before = repo.walk_fingerprint(self.root)
+        (self.root / ".gitattributes").write_text("locale/*.pot gage-catalog\ndocs/** gage-label=bold\n")
+        self.assertEqual(repo.walk_fingerprint(self.root), before)   # labels change no stored removal
+        for line in ("vendor/** linguist-vendored", "*.dat -diff", "*.bin binary",
+                     "[attr]bundled linguist-generated\nlib/** bundled"):
+            (self.root / ".gitattributes").write_text(line + "\n")
+            self.assertNotEqual(repo.walk_fingerprint(self.root), before, line)
+
+    def test_the_fingerprint_reads_attributes_as_git_does(self) -> None:
+        def fp(text: str) -> str:
+            (self.root / ".gitattributes").write_text(text)
+            return repo.walk_fingerprint(self.root)
+        bare = fp("")
+        self.assertEqual(fp("# lib/** linguist-vendored\n*.md text eol=lf\n"), bare)   # a comment; no walk attribute
+        self.assertEqual(fp("[attr]docs gage-label=bold\ndoc/** docs\n"), bare)       # a macro declaring labels
+        defined = fp("  [attr]bundled linguist-vendored\n")
+        self.assertNotEqual(defined, bare)
+        self.assertNotEqual(fp("  [attr]bundled linguist-vendored\nlib/** bundled\n"), defined)  # its use counts
+        chain = fp("[attr]inner -diff\n[attr]outer inner\n")
+        self.assertNotEqual(fp("[attr]inner -diff\n[attr]outer inner\nlib/** outer\n"), chain)
 
     def test_an_untracked_attributes_file_starts_a_new_walk(self) -> None:
         self.commit({"vendor/lib.py": "vendored_name = 1\n"}, "adds vendor")

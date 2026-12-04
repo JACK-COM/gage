@@ -23,8 +23,8 @@ ENV = "GAGE_CACHE"
 # What a stored row means. Bump it whenever `history.by_commit` reads a diff differently in
 # a way its key's parts do not show (a rule in code rather than in a pattern, list or flag).
 VERSION = "2"
-# A walk no run has used for this long is deleted when the file is opened: every edit to an
-# attributes file starts a new walk, and the old one would otherwise stay forever.
+# A walk no run has used for this long is deleted when the file is opened: an edit to an
+# attribute the walk reads starts a new walk, and the old one would otherwise stay forever.
 STALE_SECONDS = 30 * 86_400
 _IN = 500  # parameters per IN (...) list, under SQLite's oldest limit of 999
 
@@ -80,7 +80,8 @@ class Store:
             self.db.execute("INSERT INTO walks (key, used) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET used = ?",
                             (walk, now, now))
             self.walk = int(self.db.execute("SELECT id FROM walks WHERE key = ?", (walk,)).fetchone()[0])
-            for (old,) in self.db.execute("SELECT id FROM walks WHERE used < ?", (now - STALE_SECONDS,)).fetchall():
+            stale = self.db.execute("SELECT id FROM walks WHERE used < ?", (now - STALE_SECONDS,)).fetchall()
+            for (old,) in stale:
                 for table in ("walked", "removed", "paths"):
                     self.db.execute(f"DELETE FROM {table} WHERE walk = ?", (old,))
                 self.db.execute("DELETE FROM walks WHERE id = ?", (old,))
@@ -88,6 +89,14 @@ class Store:
         except sqlite3.Error:
             self.db.close()
             raise
+        if stale:
+            # Deleted rows only free pages inside the file, and a CI cache step moves the
+            # whole file every job, so give the space back. Best effort: it needs free disk
+            # about the file's size, and the rows it compacts are already gone.
+            try:
+                self.db.execute("VACUUM")
+            except sqlite3.Error as e:
+                print(f"gage: the removal cache {path} could not be compacted ({e})", file=sys.stderr)
 
     def close(self) -> None:
         self.db.close()

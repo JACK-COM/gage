@@ -55,7 +55,23 @@ class MarkerTest(unittest.TestCase):
         self.assertEqual(got, {"Export": True, "Remove": False})
 
     def test_marker_values_are_checked(self) -> None:
-        self.assertEqual(labels.markers("bold,tag-UiText,nope"), (["bold", "tag-UiText"], ["nope"]))
+        self.assertEqual(labels.markers("bold,tag-UiText,shortcode-label:key,shortcode-docs/label,nope"),
+                         (["bold", "tag-UiText", "shortcode-label:key", "shortcode-docs/label"], ["nope"]))
+
+    def test_a_shortcode_gives_its_key_whole(self) -> None:
+        text = ('On the {{< label key="Settings|Review changes" >}} step, choose {{% label key="Save draft" %}}.\n'
+                'Also {{< label "Positional key" >}}, {{< label >}}Enclosed key{{< /label >}} and {{< other key="Not this" >}}.\n'
+                'Shown as code: `{{< label key="In a code span" >}}`.\n')
+        self.assertEqual(texts("a.md", text, "shortcode-label:key"), [(1, "Save draft"), (1, "Settings|Review changes")])
+        self.assertEqual(texts("a.md", text, "shortcode-label"), [(2, "Enclosed key"), (2, "Positional key")])
+        self.assertEqual({m.kind for m in labels.extract("a.md", text, ["shortcode-label:key"])}, {labels.KEY_LABEL})
+
+    def test_a_key_is_read_whole_and_only_from_its_own_attribute(self) -> None:
+        long = "Settings|" + "a very long interface string " * 4
+        text = (f'{{{{< label data-key="Not this" key="Save  draft..." >}}}} and {{{{< label key="*Bold*" >}}}}\n'
+                f'{{{{< label key="{long}" >}}}}\n')
+        self.assertEqual(texts("a.md", text, "shortcode-label:key"),
+                         [(1, "*Bold*"), (1, "Save draft..."), (2, " ".join(long.split()))])
 
 
 class CatalogTest(unittest.TestCase):
@@ -307,6 +323,30 @@ class LabelCheckTest(TempRepo):
         code, got = self.run_check()
         self.assertEqual(sorted((f["doc"], f["text"], f["reason"]) for f in got["flags"]),
                          [("docs/a.md", "Save draft", "label-gone")])
+
+    def test_a_shortcode_key_must_match_exactly_and_blocks_when_its_key_leaves(self) -> None:
+        self.commit({".gitattributes": "locale/*.po gage-catalog\ndocs/** gage-label=bold\n"
+                                       "keys/** gage-label=shortcode-label:key\n",
+                     "keys/k.md": 'Open {{< label key="Settings|General" >}}, then {{< label key="Save draft" >}}.\n',
+                     "words.py": "Save = draft = Settings = General = 1\n"}, "keys")
+        self.assertEqual(self.run_check("HEAD~1..HEAD")[1]["flags"], [])   # both keys held, context included
+        self.stage({"keys/c.md": 'Pick {{< label key="save draft" >}} or {{< label key="General" >}}.\n'})
+        _, got = self.run_check()
+        # another case, or a key without its context, is no key the catalog holds
+        self.assertEqual(sorted((f["text"], f["reason"]) for f in got["flags"]),
+                         [("General", "label-unknown"), ("save draft", "label-unknown")])
+        git(self.root, "reset", "-q", "--hard")
+        self.stage({"keys/d.md": '{{< label key="Old button" >}}, {{< label key="Save draft..." >}}.\n'})
+        _, got = self.run_check()
+        # a key the catalog lost earlier is dated drift; punctuation counts in a key
+        self.assertEqual(sorted((f["text"], f["reason"]) for f in got["flags"]),
+                         [("Old button", "cites-drift"), ("Save draft...", "label-unknown")])
+        git(self.root, "reset", "-q", "--hard")
+        self.stage({"locale/en.po": 'msgid "Save draft"\nmsgstr ""\n'})
+        code, got = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn(("keys/k.md", "Settings|General", "label-gone"),
+                      [(f["doc"], f["text"], f["reason"]) for f in got["flags"]])
 
     def test_a_catalog_addition_reads_no_doc(self) -> None:
         self.stage({"locale/en.po": 'msgid "Settings|General"\nmsgstr ""\n\nmsgid "Save draft"\nmsgstr ""\n\n'

@@ -49,7 +49,7 @@ def removals(root: Path, words: Iterable[str], exclude: Iterable[str], rev: str 
     start = repo._history_start(root, rev)
     if start is None or not words:
         return {}
-    spec = repo._pathspec(exclude, own=True)
+    spec = _walk_spec(exclude)
     # Listed bare: a pathspec makes `rev-list` diff every commit's tree, which the walk does
     # again (46 seconds of 81 for Zulip's full walk). A commit outside the code shows no diff.
     if (where := removalcache.directory()) is not None:
@@ -67,6 +67,25 @@ def removals(root: Path, words: Iterable[str], exclude: Iterable[str], rev: str 
     claimed: dict[str, tuple[int, Change]] = {}
     _walk_chunks(root, spec, commits, set(words), claimed)
     return _mark_vendored(root, {w: change for w, (_, change) in claimed.items()})
+
+
+def fill(root: Path, where: Path, exclude: Iterable[str], rev: str | None = repo.WORKTREE) -> int:
+    """Read every commit up to `rev` the removal cache in `where` lacks, for the walks
+    `removals` and `path_changes` use, and return how many commits the cache holds for it. A cache
+    that cannot be used raises: filling it is the whole point of the call."""
+    start = repo._history_start(root, rev)
+    if start is None:
+        return 0
+    commits = repo._git(root, "rev-list", *start).decode().split()
+    _cached(root, where, start, _walk_spec(exclude), commits, set())
+    _cached_paths(root, where, repo.resolve_rev(root, start[0]))
+    return len(set(commits) - repo.shallow_boundary(root))
+
+
+def _walk_spec(exclude: Iterable[str]) -> list[str]:
+    """The removal walk's pathspec, part of its cache key: `removals` and `fill` read
+    through this one, or `fill` warms a walk no run uses."""
+    return repo._pathspec(exclude, own=True)
 
 
 # The roots whose removals the cache answered in this process, from all of history: a

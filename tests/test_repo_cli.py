@@ -1840,6 +1840,22 @@ class ShallowCloneTest(TempRepo):
         self.assertIn("`old_name`  not in this repository's shallow history, which shows no removals",
                       self.audit(clone))
 
+    def test_check_in_a_shallow_clone_never_calls_a_name_unknown(self) -> None:
+        clone = self.shallow(2)
+        (clone / "guide.md").write_text("Call `old_name`.\n", encoding="utf-8")
+        git(clone, "add", "-A")
+        git(clone, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "guide")
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = cli.main(["check", "HEAD~1..HEAD", "--json", "--full-history", "--root", str(clone)])
+        got = json.loads(out.getvalue())
+        self.assertEqual((code, got["shallow"], [f["reason"] for f in got["flags"]]), (0, 2, ["added-shallow"]))
+        self.assertIn("This clone is shallow", err.getvalue())
+        with redirect_stdout(io.StringIO()) as text, redirect_stderr(io.StringIO()):
+            cli.main(["check", "HEAD~1..HEAD", "--root", str(clone)])
+        self.assertIn("not in this shallow clone's history", text.getvalue())
+        self.assertNotIn("never in this repository", text.getvalue())
+
     def test_shallow_clone_deep_enough_still_dates_the_drift(self) -> None:
         clone = self.shallow(3)
         self.assertEqual(repo.history_reach(clone), 2)

@@ -30,11 +30,18 @@ from .model import Change
 
 CATALOG_ATTR = "gage-catalog"
 LABEL_ATTR = "gage-label"
-MARKERS = ("bold", "italic", "quote", "guilabel", "code")  # and tag-<Element>, for an HTML or MDX element
+MARKERS = ("bold", "italic", "quote", "guilabel", "code")  # and tag-<Element>, for an HTML or MDX element,
+# and shortcode-<name>[:<attr>], for a site generator's shortcode carrying the catalog's own key
 # Under `code`, a code span is a label only when some catalog holds or held it; otherwise it
 # is code, read as a name as always, and never warned about as a label.
 CODE_LABEL = "code-label"
 TAG = re.compile(r"tag-([A-Za-z][\w.-]*)")
+SHORTCODE = re.compile(r"shortcode-([A-Za-z][\w./-]*)(?::([A-Za-z][\w-]*))?")
+# A shortcode passes the catalog's key itself, so it is compared exactly, case and context
+# included: a key in another case no longer looks its string up.
+KEY_LABEL = "key-label"
+_KEYED = "\0"  # marks a key's pending form in the catalog walk, apart from any label's
+MARKER_NAMES = f"{', '.join(MARKERS)}, tag-<Element> or shortcode-<name>[:<attr>]"
 
 # Markers, each with the group holding the label.
 _BOLD = [re.compile(r"\*\*(?![\s*])(.+?)(?<![\s*])\*\*"), re.compile(r"(?<![\w_])__(?![\s_])(.+?)(?<![\s_])__(?![\w_])"),
@@ -58,7 +65,7 @@ def markers(value: str) -> tuple[list[str], list[str]]:
     good: list[str] = []
     bad: list[str] = []
     for part in (p for p in value.split(",") if p):
-        (good if part in MARKERS or TAG.fullmatch(part) else bad).append(part)
+        (good if part in MARKERS or TAG.fullmatch(part) or SHORTCODE.fullmatch(part) else bad).append(part)
     return good, bad
 
 
@@ -72,20 +79,33 @@ def normalize(text: str, fold: bool = True) -> str:
     return text.casefold() if fold else text
 
 
-def _patterns(names: Sequence[str]) -> list[tuple[re.Pattern[str], bool]]:
-    """(regex, whether its matches split into a menu path) for the markers `names`."""
-    out: list[tuple[re.Pattern[str], bool]] = []
+def _shortcode(name: str, attr: str | None) -> list[re.Pattern[str]]:
+    """A shortcode `{{< name ... >}}` or `{{% name ... %}}` on one line: its `attr="..."`
+    value, or without `attr` its first quoted argument or the text it encloses. Only
+    double-quoted values are read, up to the first quote."""
+    n, o, c = re.escape(name), r"\{\{[<%]\s*", r"\s*[>%]\}\}"
+    if attr:
+        return [re.compile(rf'{o}{n}\s[^}}]*?(?<![\w-]){re.escape(attr)}\s*=\s*"([^"]+)"')]
+    return [re.compile(rf'{o}{n}\s+"([^"]+)"'), re.compile(rf"{o}{n}{c}(.+?){o}/{n}{c}")]
+
+
+def _patterns(names: Sequence[str]) -> list[tuple[re.Pattern[str], bool, str]]:
+    """(regex, whether its matches split into a menu path, the mention kind) for the
+    markers `names`."""
+    out: list[tuple[re.Pattern[str], bool, str]] = []
     for name in names:
         if name == "bold":
-            out += [(p, True) for p in _BOLD]
+            out += [(p, True, "label") for p in _BOLD]
         elif name == "italic":
-            out += [(p, True) for p in _ITALIC]
+            out += [(p, True, "label") for p in _ITALIC]
         elif name == "quote":
-            out += [(p, False) for p in _QUOTE]
+            out += [(p, False, "label") for p in _QUOTE]
         elif name == "guilabel":
-            out += [(p, True) for p in _GUILABEL]
+            out += [(p, True, "label") for p in _GUILABEL]
         elif m := TAG.fullmatch(name):
-            out.append((re.compile(rf"<{re.escape(m.group(1))}\b[^>]*>(.+?)</{re.escape(m.group(1))}>"), True))
+            out.append((re.compile(rf"<{re.escape(m.group(1))}\b[^>]*>(.+?)</{re.escape(m.group(1))}>"), True, "label"))
+        elif m := SHORTCODE.fullmatch(name):
+            out += [(p, False, KEY_LABEL) for p in _shortcode(m.group(1), m.group(2))]
     return out
 
 
@@ -133,18 +153,22 @@ def extract(doc: str, text: str, names: Sequence[str]) -> list[Mention]:
                 if not line[:c.start()].endswith((":", "}")):  # a role's text, which guilabel reads
                     out += [Mention(doc, n, part.strip(), CODE_LABEL) for part in _SPLIT.split(c.group(2))
                             if part.strip() and len(part.strip()) <= 80 and normalize(part)]
-        found: list[str] = []
+        found: list[tuple[str, str]] = []
         bare = prose  # the line without its labels, to read a removal note in ("**Export** was removed")
-        for pattern, menu in patterns:
+        for pattern, menu, kind in patterns:
             for m in pattern.finditer(line if pattern in _GUILABEL else prose):
                 bare = bare.replace(m.group(0), " ")
+                if kind == KEY_LABEL:  # the catalog's key whole, whatever it holds
+                    if key := _key_form(m.group(1)):
+                        found.append((key, kind))
+                    continue
                 span = _LINK.sub(r"\1", m.group(1))
                 for part in (_SPLIT.split(span) if menu else [span]):
                     part = _unwrap(part)
                     if part and len(part) <= 80 and "`" not in part and "://" not in part and normalize(part):
-                        found.append(part)
+                        found.append((part, kind))
         noted = bool(found) and bool(REMOVAL.search(_prose(bare)))
-        out += [Mention(doc, n, part, "label", noted=noted) for part in found]
+        out += [Mention(doc, n, part, kind, noted=noted) for part, kind in found]
     return sorted(set(out), key=lambda m: (m.line, m.text))
 
 
@@ -321,6 +345,7 @@ class Catalogs:
     paths: list[str] = field(default_factory=list)
     held: set[str] = field(default_factory=set)
     exact: set[str] = field(default_factory=set)  # the same, case kept
+    keys: set[str] = field(default_factory=set)  # each string as `_key_form` gives it: what a key names
     # templates by a whole word of their own text, so a label tries only those sharing one:
     # A large catalog holds thousands, and every label against every one is millions of tries
     templates: dict[str, list[re.Pattern[str]]] = field(default_factory=dict)
@@ -364,6 +389,7 @@ def catalogs(root: Path, tracked: list[str], rev: str | None) -> Catalogs:
             for f in forms:
                 out.add(f)
             out.exact |= _forms(s, False)
+            out.keys.add(_key_form(s))
     out.count = len(seen)
     return out
 
@@ -404,6 +430,26 @@ def _shown(root: Path, rev: str | None) -> tuple[frozenset[str], frozenset[str]]
     return frozenset(t.casefold() for t in exact), frozenset(exact)
 
 
+def missing_from(root: Path, rev: str | None, cats: Catalogs, found: list[Mention]) -> list[Mention]:
+    """The labels of `found` no longer live at `rev`: a key no catalog or code holds as
+    written, any other label none holds in any case."""
+    alive = live(root, rev, cats, {m.text for m in found if m.kind != KEY_LABEL})
+    keys = keyed(cats, {m.text for m in found if m.kind == KEY_LABEL})
+    return [m for m in found if (m.text not in keys if m.kind == KEY_LABEL else normalize(m.text) not in alive)]
+
+
+def _key_form(s: str) -> str:
+    """A key as compared: spacing collapsed and nothing else, since a key is an identifier
+    the site looks up, so case, context, punctuation and access keys all count."""
+    return " ".join(s.split())
+
+
+def keyed(cats: Catalogs, texts: Iterable[str]) -> set[str]:
+    """Of the keys `texts`, those a catalog holds. Never the code: a key names a catalog
+    string, and one only the code shows looks nothing up."""
+    return {t for t in texts if _key_form(t) in cats.keys}
+
+
 def live(root: Path, rev: str | None, cats: Catalogs, texts: Iterable[str]) -> set[str]:
     """Of the labels `texts`, normalized, those live at `rev` in any case: a catalog holds
     them, or the code shows them whole, as interface text nobody translated is."""
@@ -432,26 +478,28 @@ def declared(root: Path, docs: list[str], rev: str | None) -> tuple[dict[str, li
         if value in ("unspecified", "unset"):
             continue
         if value == "set":
-            errors.add(f"{LABEL_ATTR} needs a value naming the marker: {', '.join(MARKERS)} or tag-<Element>")
+            errors.add(f"{LABEL_ATTR} needs a value naming the marker: {MARKER_NAMES}")
             continue
         good, bad = markers(value)
         if good:
             out[doc] = good
         if bad:
-            errors.add(f"{LABEL_ATTR}={value}: {', '.join(bad)} names no marker; "
-                       f"use {', '.join(MARKERS)} or tag-<Element>")
+            errors.add(f"{LABEL_ATTR}={value}: {', '.join(bad)} names no marker; use {MARKER_NAMES}")
     return out, sorted(errors)
 
 
 def removals(root: Path, labels: Iterable[str], rev: str | None = repo.WORKTREE,
-             limit: int | None = None) -> dict[str, Change]:
+             limit: int | None = None, keys: Iterable[str] = ()) -> dict[str, Change]:
     """For each label, as written, the newest commit whose diff removed a catalog line
     holding it exactly, case included (a template in any case). Called only for labels no
     catalog holds now, so that commit is when the label left the interface. A label absent
-    from the result was never a catalog string as written."""
+    from the result was never a catalog string as written. Each of `keys` matches only a
+    removed string whole, under `_KEYED`, never a context's label or a template."""
     by_form: dict[str, set[str]] = {}
     for t in labels:
         by_form.setdefault(normalize(t, False), set()).add(t)
+    for t in keys:
+        by_form.setdefault(_KEYED + _key_form(t), set()).add(t)
     pending = set(by_form)
     start = repo._history_start(root, rev)
     if start is None or not pending:
@@ -464,9 +512,13 @@ def removals(root: Path, labels: Iterable[str], rev: str | None = repo.WORKTREE,
 
     def flush() -> None:
         for s in strings_in("\n".join(block), fmt):
+            if (k := _KEYED + _key_form(s)) in pending:
+                out.update((key, Change(sha, date)) for key in by_form[k])
+                pending.discard(k)
             for f in _forms(s, False):
                 t = template(f.casefold())
-                for form in [f] if f in pending else [p for p in pending if t.fullmatch(p.casefold())] if t else []:
+                for form in [f] if f in pending else [p for p in pending if not p.startswith(_KEYED)
+                                                      and t.fullmatch(p.casefold())] if t else []:
                     for label in by_form[form]:
                         out[label] = Change(sha, date)
                     pending.discard(form)
@@ -525,9 +577,9 @@ def check_labels(root: Path, tracked: list[str], docs: list[str], read: Callable
     texts = read(sorted(marked))
     found = [m for doc, names in marked.items() if doc in texts for m in extract(doc, texts[doc], names)]
     cats = catalogs(root, tracked, rev)
-    alive = live(root, rev, cats, {m.text for m in found})
-    missing = [m for m in found if normalize(m.text) not in alive]
-    dated = removals(root, {m.text for m in missing}, rev, limit)
+    missing = missing_from(root, rev, cats, found)
+    dated = removals(root, {m.text for m in missing if m.kind != KEY_LABEL}, rev, limit,
+                     {m.text for m in missing if m.kind == KEY_LABEL})
     findings = [resolve.Finding(m, "removed-label", m.text, dated[m.text]) if m.text in dated
                 else resolve.Finding(m, "unknown-label", m.text) for m in missing
                 if m.kind != CODE_LABEL or m.text in dated]
@@ -558,15 +610,17 @@ def in_change(root: Path, base: str, head: str, docs: list[str], read: Callable[
     texts = read(sorted(marked))
     found = [m for doc, names in marked.items() if doc in texts for m in extract(doc, texts[doc], names)]
     here = catalogs(root, repo.tracked(root, head), head)
-    alive = live(root, head, here, {m.text for m in found})
-    missing = [m for m in found if normalize(m.text) not in alive]
+    missing = missing_from(root, head, here, found)
     if not missing:
         found, spans = _settle(found, set(), set())
         return found, [], Summary(len(marked), len(found), len(here.paths), here.count, errors, spans)
-    was = quoted(root, base, catalogs(root, repo.tracked(root, base), base), {m.text for m in missing})
+    then = catalogs(root, repo.tracked(root, base), base)
+    was = (quoted(root, base, then, {m.text for m in missing if m.kind != KEY_LABEL})
+           | keyed(then, {m.text for m in missing if m.kind == KEY_LABEL}))
     out: list[tuple[resolve.Finding, str]] = []
     fresh = {m for m in missing if m.line in added.get(m.doc, set()) and m.text not in was}
-    dated = removals(root, {m.text for m in fresh}, head, limit)
+    dated = removals(root, {m.text for m in fresh if m.kind != KEY_LABEL}, head, limit,
+                     {m.text for m in fresh if m.kind == KEY_LABEL})
     for m in missing:
         if m.text in was:
             out.append((resolve.Finding(m, "removed-label", m.text), "removed-noted" if m.noted else "label-gone"))
@@ -607,5 +661,6 @@ def exposed(root: Path, base: str, head: str, removed: list[tuple[str, str]], tr
     weighed = {n for m in found if (n := normalize(m.text)) and (n in joined or any(p.fullmatch(n) for p in patterns))}
     if not weighed:
         return set()
-    gone = weighed - live(root, head, catalogs(root, tracked, head), weighed)
-    return {m.doc for m in found if normalize(m.text) in gone}
+    gone = {m.doc for m in missing_from(root, head, catalogs(root, tracked, head),
+                                        [m for m in found if normalize(m.text) in weighed])}
+    return gone
