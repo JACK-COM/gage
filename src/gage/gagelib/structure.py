@@ -28,6 +28,22 @@ SCAN_SECONDS = 300
 CODE_GLOBS = tuple(f"**/*.{e}" for e in sorted(table.BY_EXT))
 
 
+# Every language whose rules ast-grep refused during this run. Kept here, not returned, because
+# several readers drop their refused set on purpose (a refused language reads as text there),
+# yet the report must still say which rows stopped working: a row a parser upgrade broke
+# otherwise degrades without a word. A run calls forget_refused() first.
+_refused: set[str] = set()
+
+
+def refused() -> frozenset[str]:
+    """The languages ast-grep refused a rule for since the last forget_refused()."""
+    return frozenset(_refused)
+
+
+def forget_refused() -> None:
+    _refused.clear()
+
+
 def available() -> bool:
     """Whether ast-grep is on PATH now; looked up each time, since PATH can change."""
     return shutil.which("ast-grep") is not None
@@ -79,6 +95,7 @@ def _scan_all(rules_for: dict[str, str], files: dict[str, str]) -> tuple[list[di
                     got, no = [], True  # ast-grep gone or stuck: nothing known, read by text
                 if no:
                     refused.add(lang)
+                    _refused.add(lang)
                     break
                 hits += got
     return hits, refused
@@ -244,9 +261,16 @@ def definitions(files: dict[str, str]) -> tuple[list[Defined], set[str]]:
         return [], set()
     langs = {lang for p in files if (lang := language_of(p))}
     rules = {lang: table.definition_rules(lang) for lang in langs}
+    # A user's row names its definitions from the tree, since _DEFINER knows only the
+    # built-in languages' keywords; the built-in rows keep the keyword reading.
+    for lang in langs & table.USER:
+        if table.ROWS[lang]["definition"]:
+            rules[lang] += "\n---\n" + table.defined_name_rules(lang)
     if "swift" in rules:
         rules["swift"] += "\n---\n" + _SWIFT_INIT
     hits, refused = _scan_all(rules, files)
+    names = [h for h in hits if h["ruleId"].startswith("name-")]
+    hits = [h for h in hits if not h["ruleId"].startswith("name-")]
     out = []
     for h in hits:
         lang = language_of(h["file"])
@@ -257,14 +281,27 @@ def definitions(files: dict[str, str]) -> tuple[list[Defined], set[str]]:
             out.append(Defined("init", h["file"], start, start + _signature_lines(h["text"], "function") - 1,
                                h["range"]["end"]["line"] + 1))
             continue
-        entry = table.LANGUAGES[lang]["definition"][int(h["ruleId"].rsplit("-", 1)[1])]
-        header = re.sub(r"@\w+(?:\([^)]*\))?\s*", "", h["text"]).split("\n", 1)[0]  # decorators, attributes
-        name = _defined_name(header)
+        entry = table.ROWS[lang]["definition"][int(h["ruleId"].rsplit("-", 1)[1])]
+        if lang in table.USER:
+            name = _enclosed_name(h, names)
+        else:
+            header = re.sub(r"@\w+(?:\([^)]*\))?\s*", "", h["text"]).split("\n", 1)[0]  # decorators, attributes
+            name = _defined_name(header)
         if name:
             start = h["range"]["start"]["line"] + 1
             out.append(Defined(name, h["file"], start, start + _signature_lines(h["text"], entry["kind"]) - 1,
                                h["range"]["end"]["line"] + 1))
     return out, refused
+
+
+def _enclosed_name(defn: dict[str, Any], names: list[dict[str, Any]]) -> str | None:
+    """The text of the first `name-<n>` hit inside the `def-<n>` hit `defn`, in its file."""
+    n = defn["ruleId"].rsplit("-", 1)[1]
+    lo, hi = defn["range"]["byteOffset"]["start"], defn["range"]["byteOffset"]["end"]
+    inside = [h for h in names if h["file"] == defn["file"] and h["ruleId"] == f"name-{n}"
+              and lo <= h["range"]["byteOffset"]["start"] < hi]
+    first: str | None = min(inside, key=lambda h: h["range"]["byteOffset"]["start"])["text"] if inside else None
+    return first
 
 
 def _defined_name(header: str) -> str | None:

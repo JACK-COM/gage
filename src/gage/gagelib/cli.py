@@ -23,6 +23,7 @@ from . import (
     check,
     fixture,
     history,
+    languagescmd,
     removalcache,
     repo,
     report,
@@ -32,7 +33,7 @@ from . import (
     structure,
     where,
 )
-from .cliutil import UsageError, confirm, repo_paths
+from .cliutil import UsageError, confirm, repo_paths, unread_notes
 from .repo import RepoError, find_root
 from .scopecmd import cmd_scope
 from .wherecmd import judge_selection, where_terms
@@ -63,6 +64,8 @@ def cmd_audit(a: argparse.Namespace) -> int:
     # Nested docs are read only when no paths are named; named paths say which docs to read.
     inner_plans = {d: audit.plan(root / d, inner, quiet=True) for d in also} if not sel.paths else {}
     planned = audit.plan(root, sel)
+    for note in unread_notes(sel.paths, planned.tracked, root):
+        print(note, file=sys.stderr)
     docs = planned.docs + [d + doc for d, p in inner_plans.items() for doc in p.docs]
     chosen = planned.selection
     for d, p in inner_plans.items():
@@ -156,6 +159,8 @@ def cmd_check(a: argparse.Namespace) -> int:
         print(f"gage: {report.window_note(result.history_cut)}", file=sys.stderr)
     if result.shallow is not None and form not in _TEXT_FORMS:
         print(f"gage: {report.shallow_note(result.shallow)}", file=sys.stderr)
+    if result.refused and form not in _TEXT_FORMS:
+        print(f"gage: {report.refused_note(result.refused)}", file=sys.stderr)
     return 1 if result.blocking else 0
 
 
@@ -512,6 +517,7 @@ def parser() -> argparse.ArgumentParser:
     )
     c.add_argument("--root", help="start the repository search here (default: the current directory)")
     c.set_defaults(fn=cmd_cache)
+    languagescmd.add_parser(sub)
     s = sub.add_parser(
         "selftest", help="offline smoke check: a built-in repository with planted drift"
     )

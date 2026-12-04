@@ -413,6 +413,44 @@ class CliTest(TempRepo):
         code, _, err = self.run_cli("audit", "/")
         self.assertEqual(code, 2)
         self.assertIn("outside the repository", err)
+        self.assertIn("--root", err)
+
+    def test_an_untracked_doc_is_named_not_silently_skipped(self) -> None:
+        (self.root / "new.md").write_text("Use `old_name`.\n", encoding="utf-8")
+        code, out, err = self.run_cli("audit", str(self.root / "new.md"))
+        self.assertEqual(code, 0)
+        self.assertIn("new.md is not tracked by git", err)
+        self.assertIn("No docs read", out)
+
+    def test_a_missing_path_is_named(self) -> None:
+        _, _, err = self.run_cli("audit", str(self.root / "gone.md"))
+        self.assertIn("gone.md does not exist", err)
+
+    def test_an_untracked_directory_and_an_ignored_file_get_their_own_notes(self) -> None:
+        (self.root / "newd").mkdir()
+        (self.root / "newd" / "x.md").write_text("Use `old_name`.\n", encoding="utf-8")
+        (self.root / ".gitignore").write_text("private.md\n", encoding="utf-8")
+        (self.root / "private.md").write_text("Use `old_name`.\n", encoding="utf-8")
+        _, _, err = self.run_cli("audit", str(self.root / "newd"), str(self.root / "private.md"))
+        self.assertIn("newd holds no tracked files", err)
+        self.assertIn("private.md is ignored by git", err)
+        self.assertNotIn("git add` it", err)
+
+    def test_a_name_that_only_prefixes_a_tracked_path_does_not_exist(self) -> None:
+        _, _, err = self.run_cli("audit", str(self.root / "READ"))
+        self.assertIn("READ does not exist", err)
+
+    def test_the_note_keeps_json_output_clean(self) -> None:
+        (self.root / "new.md").write_text("Use `old_name`.\n", encoding="utf-8")
+        code, out, err = self.run_cli("audit", str(self.root / "new.md"), "--json")
+        self.assertEqual(code, 0)
+        json.loads(out)
+        self.assertIn("not tracked by git", err)
+
+    def test_a_tracked_path_gets_no_note(self) -> None:
+        _, _, err = self.run_cli("audit", str(self.root / "README.md"), str(self.root))
+        self.assertNotIn("not tracked", err)
+        self.assertNotIn("does not exist", err)
 
     def test_not_a_repository(self) -> None:
         with tempfile.TemporaryDirectory() as d:

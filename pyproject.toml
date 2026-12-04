@@ -33,5 +33,5 @@ strict = true
 
 [[tool.mypy.overrides]]
 # Followed for its signatures only.
-module = ["gagelib._languages"]
+module = ["gagelib._languages", "gagelib._settings", "gagelib._manifest_schema"]
 follow_imports = "skip"

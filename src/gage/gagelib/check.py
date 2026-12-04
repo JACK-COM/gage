@@ -52,6 +52,7 @@ class CheckResult:
     history_cut: int | None = None  # an added name went undated within this many newest commits
     shallow: int | None = None  # a shallow clone held this many commits that show removals, and an added name went undated
     structure: bool = True  # ast-grep was on PATH, so comments were checked and a name only they hold was not live
+    refused: tuple[str, ...] = ()  # languages whose rules ast-grep refused, so their comments read as text
 
     @property
     def blocking(self) -> bool:
@@ -247,6 +248,7 @@ def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...
     """The flags a change from `base` to `head` raises. Names and paths in the nested
     repositories `also` resolve against their working trees and date by their history;
     their own docs are not checked, since the change never touched them."""
+    structure.forget_refused()
     repo.forget_plain(root)
     tracked = repo.tracked(root, head)
     subs = audit.nested(root, also)   # leaves the scope configured for the last of them
@@ -343,4 +345,4 @@ def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...
                  else fl for fl in flags]
     return CheckResult(root, base, head, docs, flags, left_out, scope.unread(tracked, sel), chosen, emptied,
                        structure=structure.available(), narrowed=narrowed, history_cut=cut, shallow=shallow,
-                       considered=considered, labels=label_summary)
+                       considered=considered, labels=label_summary, refused=tuple(sorted(structure.refused())))

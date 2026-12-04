@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from xml.sax.saxutils import escape, quoteattr
 from typing import TYPE_CHECKING
 
+from . import _languages
 from .where import describe
 
 if TYPE_CHECKING:
@@ -143,6 +144,21 @@ def _reach_note(r: AuditResult) -> list[str]:
             "reads as not found rather than drifted; fetch full history to date it."]
 
 
+def language_lines(refused: tuple[str, ...] = ()) -> list[str]:
+    """One line per user language row left out or extension it took, and one naming the
+    languages ast-grep refused this run, so a row that stopped working is seen."""
+    out = [f"Your languages: {f}" for f in _languages.FINDINGS]
+    if refused:
+        out.append(refused_note(refused))
+    return out
+
+
+def refused_note(refused: tuple[str, ...]) -> str:
+    # Any rule role can be refused (comment, name, definition), so the note names no role.
+    return (f"ast-grep refused rules for {', '.join(refused)}, so Gage read that code as text wherever it needed "
+            f"them and may have missed drift there; `gage languages check {' '.join(refused)}` names each rule to fix.")
+
+
 # What a run without ast-grep cannot see, printed by audit and check alike. Gage leaves
 # installing it to the user, so the warning names what it costs.
 NO_AST_GREP = ("ast-grep is not installed, so Gage read the code as text: code comments went unaudited, "
@@ -171,7 +187,7 @@ def text(r: AuditResult, unknown: bool = False) -> str:
     out = [f"gage audit: {len(r.docs)} docs, {len(r.mentions)} mentions in {r.root}"
            + (f", resolved against {', '.join(map(str, r.against))} too" if r.against else ""),
            *selection_lines(r.selection), *_history_note(r.history_left_out), *_reach_note(r), *_against_note(r),
-           *label_lines(r.labels), *([] if r.structure else [NO_AST_GREP])]
+           *label_lines(r.labels), *language_lines(r.refused), *([] if r.structure else [NO_AST_GREP])]
     never_in = _never(r)
     out += _section("Drifted: the code had it, the docs still say it", drift)
     out += _section("Possibly built at runtime: check by hand", generated)
@@ -236,6 +252,8 @@ def as_json(r: AuditResult) -> str:
         "against": [str(p) for p in r.against],
         "history_commits": r.reach,
         "structure": r.structure,
+        "language_findings": list(_languages.FINDINGS),
+        "refused_languages": list(r.refused),
         "against_docs": {d: [str(p) for p in ps] for d, ps in sorted(r.against_docs.items())},
         "against_errors": r.against_errors,
         "labels": _labels_json(r.labels),
@@ -323,6 +341,7 @@ def check_text(r: CheckResult) -> str:
            *([f"Judged {len(r.docs)} of {r.considered} docs: only those the change touches or that cite what "
               "it removed could go false."] if r.narrowed and r.considered > len(r.docs) else []),
            *selection_lines(r.selection), *_history_note(r.history_left_out), *label_lines(r.labels),
+           *language_lines(r.refused),
            *([] if r.structure else [NO_AST_GREP, "A change that leaves a removed name only in a comment "
                                      "passes here, and blocks where ast-grep is installed."])]
     if r.selection and r.selection.doubt:
@@ -369,6 +388,8 @@ def check_json(r: CheckResult) -> str:
         "selection": r.selection.as_dict() if r.selection else None,
         "emptied": r.emptied,
         "structure": r.structure,
+        "language_findings": list(_languages.FINDINGS),
+        "refused_languages": list(r.refused),
         "narrowed": r.narrowed,
         "considered": r.considered,
         "history_cut": r.history_cut,

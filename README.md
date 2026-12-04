@@ -9,7 +9,7 @@
 
 *Stand by what you wrote.* One piece of [the Panoply](https://github.com/JACK-COM/homebrew-panoply).
 
-A gage was the glove a knight threw down as a pledge to stand by his word. Gage holds a repository's docs to theirs: it reports names, labels, and file paths that docs still cite after the code dropped them. It works with your existing git repository and runs as a pre-commit hook, a CI check, or a step in an agent's code review.
+A gage was the glove a knight threw down as a pledge to stand by his word. Gage holds a repository's docs to theirs: it reports names, labels, and file paths that docs still cite after the code dropped them. It works with your existing git repository, reading only the files git tracks, and runs as a pre-commit hook, a CI check, or a step in an agent's code review.
 
 **[Read the Gage guide](https://github.com/JACK-COM/homebrew-panoply/blob/main/docs/gage/README.md)**: when to use it, the first five minutes, what each finding means, guarding commits and pull requests, and troubleshooting.
 
@@ -27,8 +27,14 @@ Then run `gage selftest`, and add `gage check --staged` to your pre-commit hook.
 
 ## Requirements
 
-Python 3.11 or later. Gage works with your git installation. Gage can also work with [ast-grep](https://ast-grep.github.io) to find the names, definitions and comments in your code. Gage reads only tracked files: it ignores inherited `GIT_*` variables, except a hook's own index, and is safe inside a git hook.
-Gage reads Markdown, MDX and reStructuredText docs and, with ast-grep, the comments in Swift, Kotlin, Python, TypeScript, JavaScript, Go and Ruby code, including each docstring's parameter list; it works with any code beside them. Tested on macOS; on Windows, run it under WSL.
+- Python 3.11 or later
+- git
+- macOS or Linux; on Windows, run it under WSL
+
+Optional:
+
+- [ast-grep](https://ast-grep.github.io), to read the comments and docstrings in your preferred languages. Gage reads Swift, Kotlin, Python, TypeScript, JavaScript, Go and Ruby out of the box, and `gage languages add` adds any other language ast-grep parses ([Customize your installation](https://github.com/JACK-COM/homebrew-panoply/blob/main/docs/gage/make-it-yours.md#add-a-language)). Without ast-grep, Gage reads code as text, so `check` passes a change that leaves a removed name only in a comment.
+- [Locket](https://github.com/JACK-COM/homebrew-panoply/blob/main/docs/locket/README.md) 0.16 or later, to check a Locket store's notes and skip its logs.
 
 ## Developing
 
@@ -37,7 +43,8 @@ Gage reads Markdown, MDX and reStructuredText docs and, with ast-grep, the comme
 - `mentions` finds the code-shaped text in them
 - `repo` holds the only git runner; `history`, the removal walk, runs git through it
 - `removalcache` keeps the opt-in removal cache, one SQLite file per repository; `history` reads the diffs it stores
-- `structure` is the only module that runs ast-grep, through `_languages`, panoply-lib's language table
+- `structure` is the only module that runs ast-grep, through `_languages`, panoply-lib's language table, which lays the rows a user added in the Panoply settings (`_settings`) over its own
+- `languagescmd` lists, adds, removes, checks and probes those rows
 - `suspects` lists the doc lines whose cited signature changed after them
 - `params` finds docstrings naming a parameter the function beneath no longer takes
 - `labels` checks the interface text docs mark against the string catalogs `.gitattributes` declares

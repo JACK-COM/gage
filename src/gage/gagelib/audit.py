@@ -43,6 +43,7 @@ class AuditResult:
     structure: bool = True  # ast-grep read the code's structure: names only in comments are not live
     suspects: list[suspects_mod.Suspect] | None = None  # changed and cited, when asked for
     labels: labels_mod.Summary = field(default_factory=labels_mod.Summary)  # UI labels read, when declared
+    refused: tuple[str, ...] = ()  # languages whose rules ast-grep refused, so their comments read as text
 
 
 class Plan(NamedTuple):
@@ -364,6 +365,7 @@ def run(root: Path, sel: scope.Scope, noisy: bool = False,
     docs that describe code kept there.
     A doc whose front matter names its own repository under AGAINST_KEY resolves against
     that one instead."""
+    structure.forget_refused()
     repo.forget_plain(root)
     tracked, docs, left_out, chosen = planned or plan(root, sel)
     found, unreadable, skipped = read_docs(root, docs, noisy)
@@ -393,7 +395,7 @@ def run(root: Path, sel: scope.Scope, noisy: bool = False,
     suspected = suspects_mod.find(root, home) if suspects else None
     return AuditResult(root, docs, found + marked, findings, unreadable, skipped, left_out, scope.unread(tracked, sel),
                        chosen, against, repo.history_reach(root), own, errors, structure.available(), suspected,
-                       label_summary)
+                       label_summary, tuple(sorted(structure.refused())))
 
 
 def _resolve(root: Path, tracked: list[str], found: list[Mention], also: tuple[str, ...],
@@ -484,4 +486,5 @@ def nest(outer: AuditResult, inner: AuditResult, prefix: str) -> AuditResult:
         unread_formats=outer.unread_formats + [prefix + d for d in inner.unread_formats],
         against_docs=outer.against_docs | {prefix + d: p for d, p in inner.against_docs.items()},
         against_errors=outer.against_errors + [prefix + e for e in inner.against_errors],
+        refused=tuple(sorted(set(outer.refused) | set(inner.refused))),
     )
