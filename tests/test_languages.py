@@ -19,9 +19,15 @@ RUST = {"ext": ["rs"], "name": {"value": ["identifier", "field_identifier"], "ty
         "sample": "// a line comment\nstruct Foo { bar: i32 }\nfn baz(a: Foo) -> i32 { let bar = a.bar; bar }\n"}
 
 
+def scrubbed() -> dict[str, str]:
+    """The environment without git's: a `git commit -a` hook exports GIT_INDEX_FILE, which
+    would point every scratch repository's git, and Gage's, at the outer commit's index."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
 def git(root: Path, *args: str) -> None:
     subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=root, check=True,
-                   capture_output=True)
+                   capture_output=True, env=scrubbed())
 
 
 class LanguagesTest(unittest.TestCase):
@@ -31,7 +37,7 @@ class LanguagesTest(unittest.TestCase):
         self.config = self.tmp / "config.json"
 
     def gage(self, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
-        env = {**os.environ, "PANOPLY_CONFIG": str(self.config)}
+        env = {**scrubbed(), "PANOPLY_CONFIG": str(self.config)}
         return subprocess.run([sys.executable, str(GAGE), *args], cwd=cwd or self.tmp, env=env,
                               capture_output=True, text=True)
 
