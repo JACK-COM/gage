@@ -287,6 +287,7 @@ CHECK_WHY = {
     "cites-drift": "added by this change, but {why}",
     "removed-maybe-built": "this change removes {missing} as a literal, but the code still builds names from its parts",
     "added-unknown": "added by this change, and {missing} was never in this repository",
+    "added-unwindowed": "added by this change, and {missing} is not in the newest commits read; `--full-history` dates it",
     "removed-noted": "this change removes {missing}, and the doc line notes the removal",
     "removed-foreign": "this change removes {missing}, which no file named for the doc's qualifier held: check whether the doc means it",
     "removed-edited": "this change removes {missing} and rewrites this line, which still cites it, perhaps as another system's name",
@@ -332,8 +333,7 @@ def check_text(r: CheckResult) -> str:
     if warn:
         out += ["", f"Check by hand: {len(warn)}", *(_flag_line(fl) for fl in warn)]
     if r.history_cut:
-        out += ["", f"A name above under \"Check by hand\" was not found in the newest {r.history_cut:,} commits; "
-                    "one removed before them is drift. `--full-history` dates it, and blocks if it is."]
+        out += ["", window_note(r.history_cut)]
     out += _unread_note(r.unread_formats)
     if not r.docs and not r.narrowed:
         out += ["", "No docs read, so nothing was checked."]
@@ -344,6 +344,11 @@ def check_text(r: CheckResult) -> str:
 
 def _labels_json(s: labels.Summary) -> dict[str, object]:
     return {"docs": s.docs, "labels": s.labels, "catalogs": s.catalogs, "strings": s.strings, "errors": s.errors}
+
+
+def window_note(cut: int) -> str:
+    return (f"A name under \"Check by hand\" is not in the newest {cut:,} commits; one removed before them "
+            "is drift. `--full-history` dates it, and blocks if it is.")
 
 
 def check_json(r: CheckResult) -> str:

@@ -27,7 +27,7 @@ class Flag:
     finding: resolve.Finding
     reason: str      # "removed-here", "cites-drift", "removed-maybe-built", "removed-noted", "removed-foreign",
                      # "removed-edited", "removed-unplaced",
-                     # "ambiguous-path" or "added-unknown"
+                     # "ambiguous-path", "added-unknown" or "added-unwindowed"
 
     @property
     def blocking(self) -> bool:
@@ -171,6 +171,8 @@ SCOPE_FILES = frozenset({".gitattributes", ".gitignore", ".gitmodules", "conf.py
 # Past this many removed identifiers (a vendored tree deleted), searching for them costs
 # more than reading every doc.
 MAX_REMOVED = 50_000
+# The finding kinds a windowed walk can leave undated: names. Paths date from all of history.
+WINDOWED = ("unknown-name", "unknown-own")
 # Set to read every doc in scope, for the gate proving the narrowing loses nothing.
 READ_ALL_ENV = "GAGE_CHECK_READ_ALL"
 
@@ -320,9 +322,12 @@ def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...
              not in label_summary.spans or fl.finding.mention.kind not in ("name", "path")]
     flags += [Flag(f, reason) for f, reason in label_flags]
     cut = None
-    if limit is not None and any(fl.reason == "added-unknown" for fl in flags) and (
+    if limit is not None and any(fl.reason == "added-unknown" and fl.finding.kind in WINDOWED for fl in flags) and (
             history.longer_than(root, limit, head) or any(history.longer_than(n.root, limit) for n in subs)):
         cut = limit
+        # Undated only because the walk stopped at the window: never "never in this repository"
+        flags = [replace(fl, reason="added-unwindowed") if fl.reason == "added-unknown" and fl.finding.kind in WINDOWED
+                 else fl for fl in flags]
     return CheckResult(root, base, head, docs, flags, left_out, scope.unread(tracked, sel), chosen, emptied,
                        structure=structure.available(), narrowed=narrowed, history_cut=cut,
                        considered=considered, labels=label_summary)
