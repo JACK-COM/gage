@@ -353,6 +353,29 @@ def resolve_rev(root: Path, rev: str) -> str:
         raise RepoError(f"no commit named {rev!r} in this repository") from e
 
 
+def shallow_boundary(root: Path) -> set[str]:
+    """The commits a shallow clone holds without their parents: each one's diff reads as all
+    added. Empty for a whole clone."""
+    shallow = Path(_git(root, "rev-parse", "--git-path", "shallow").decode().strip())
+    path = shallow if shallow.is_absolute() else root / shallow
+    return set(path.read_text().split()) if path.exists() else set()
+
+
+def root_commit(root: Path, start: list[str]) -> str:
+    """The oldest-named root commit reachable from `start`: one repository's identity across
+    its clones and branches."""
+    return min(_git(root, "rev-list", "--max-parents=0", *start).decode().split())
+
+
+def attributes_fingerprint(root: Path) -> str:
+    """Every attributes file git reads here, as text: the walk's pathspec weighs them."""
+    tracked = _git(root, "ls-files", "-z", "--", ":(glob)**/.gitattributes").decode().split("\0")
+    info = Path(_git(root, "rev-parse", "--git-path", "info/attributes").decode().strip())
+    files = [root / p for p in sorted(t for t in tracked if t)] + [
+        info if info.is_absolute() else root / info, user_attributes_file(root)]
+    return "\0".join(f"{f}\0{f.read_text(errors='replace') if f.is_file() else ''}" for f in files)
+
+
 def history_reach(root: Path, rev: str | None = WORKTREE) -> int | None:
     """How many commits of a shallow clone, up to `rev`, show what they removed, or None when
     history is whole. A boundary commit's parent is missing, so its diff reads as all added
@@ -362,9 +385,7 @@ def history_reach(root: Path, rev: str | None = WORKTREE) -> int | None:
     start = _history_start(root, rev)
     if not start:
         return 0
-    shallow = Path(_git(root, "rev-parse", "--git-path", "shallow").decode().strip())
-    path = shallow if shallow.is_absolute() else root / shallow
-    boundary = set(path.read_text().split()) if path.exists() else set()
+    boundary = shallow_boundary(root)
     held = _git(root, "rev-list", *start).decode().split()
     return sum(1 for c in held if c not in boundary)
 
