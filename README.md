@@ -9,7 +9,7 @@
 
 *Stand by what you wrote.* One piece of [the Panoply](https://github.com/JACK-COM/homebrew-panoply).
 
-A gage was the glove a knight threw down as a pledge to stand by his word. Gage holds a repository's docs to theirs: it reports names and file paths present in docs after code dropped them, and interface labels docs still quote after the interface dropped them. As a pre-commit hook or a CI step, it stops a commit or pull request from increasing the divergence between code and docs. It works with your existing git repository.
+A gage was the glove a knight threw down as a pledge to stand by his word. Gage holds a repository's docs to theirs: it reports names, labels, and file paths that docs still cite after the code dropped them. It works with your existing git repository and runs as a pre-commit hook, a CI check, or a step in an agent's code review.
 
 **[Read the Gage guide](https://github.com/JACK-COM/homebrew-panoply/blob/main/docs/gage/README.md)**: when to use it, the first five minutes, what each finding means, guarding commits and pull requests, and troubleshooting.
 
