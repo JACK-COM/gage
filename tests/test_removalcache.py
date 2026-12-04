@@ -38,11 +38,15 @@ class CacheTest(TempRepo):
         self.assertEqual((first, again), (cold, cold))
         self.assertNotIn("never_held", cold)
 
-    def test_an_older_revision_and_a_window_read_only_their_own_history(self) -> None:
+    def test_an_older_revision_reads_only_its_own_history_and_a_window_lifts(self) -> None:
         self.both()   # the store holds everything up to HEAD
-        for rev, limit in (("HEAD~9", None), ("HEAD", 5), ("HEAD~3", 4)):
-            cold, cached = self.both(rev, limit)
-            self.assertEqual(cached, cold, (rev, limit))
+        for rev in ("HEAD~9", "HEAD~3"):
+            self.assertEqual(*self.both(rev), rev)
+        # the cache answers from all of history, so a window never cuts it
+        whole, _ = self.both("HEAD")
+        _, cached = self.both("HEAD", 5)
+        self.assertEqual(cached, whole)
+        self.assertTrue(history.read_whole(self.root))
 
     def test_new_commits_and_a_rewritten_branch_are_read_on_top(self) -> None:
         self.both()
@@ -77,12 +81,29 @@ class CacheTest(TempRepo):
         self.assertEqual([(old, c.renamed_to) for old, c in again[:3]],
                          [("docs/a.md", None), ("lib/gone.py", None), ("lib/old.py", "lib/new.py")])
 
-    def test_an_unusable_store_falls_back_to_the_walk(self) -> None:
+    def test_a_corrupt_store_starts_again_and_an_unusable_one_falls_back(self) -> None:
         cold, _ = self.both()
         for f in Path(self.cache.name).glob("*.sqlite"):
             f.write_bytes(b"not a database")
         with unittest.mock.patch.dict(os.environ, {removalcache.ENV: self.cache.name}):
             self.assertEqual(history.removals(self.root, self.words, [], "HEAD"), cold)
+            self.assertTrue(history.read_whole(self.root))
+        blocked = Path(self.cache.name) / "a-file"
+        blocked.write_text("x")
+        windowed = history.removals(self.root, self.words, [], "HEAD", limit=5)
+        with unittest.mock.patch.dict(os.environ, {removalcache.ENV: str(blocked)}):
+            self.assertEqual(history.removals(self.root, self.words, [], "HEAD", limit=5), windowed)
+            self.assertFalse(history.read_whole(self.root))   # the window applied
+
+    def test_an_untracked_attributes_file_starts_a_new_walk(self) -> None:
+        self.commit({"vendor/lib.py": "vendored_name = 1\n"}, "adds vendor")
+        self.commit({"vendor/lib.py": "other = 1\n"}, "drops vendored_name")
+        self.words.append("vendored_name")
+        self.assertEqual(*self.both())
+        (self.root / ".gitattributes").write_text("vendor/** linguist-vendored\n")   # never added
+        cold, cached = self.both()
+        self.assertEqual(cached, cold)
+        self.assertNotIn("vendored_name", cold)
 
     def test_the_switch(self) -> None:
         for value, want in (("", None), ("0", None), (self.cache.name, Path(self.cache.name))):

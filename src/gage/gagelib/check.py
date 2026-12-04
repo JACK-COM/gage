@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import audit, history, labels, params, removalcache, repo, resolve, scope, structure, where
+from . import audit, history, labels, params, repo, resolve, scope, structure, where
 from . import mentions as mentions_mod
 
 
@@ -281,8 +281,7 @@ def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...
     on_added_lines = [m for m in found if m.line in added.get(m.doc, set())]
     # A doc path into a nested repository (`api/app/main.py`) resolves against its files.
     reach = tracked + [d + t for d in also for t in repo.tracked(root / d)]
-    # A cached walk dates from all of history at a lookup's cost, so it needs no window.
-    limit = None if full_history or removalcache.directory() else CHECK_HISTORY
+    limit = None if full_history else CHECK_HISTORY
     facts = audit.gather(root, reach, found, rev=head, history_for=on_added_lines, also=subs, history_limit=limit)
     findings = audit.cites_its_change([root, *(n.root for n in subs)], resolve.resolve(found, facts))
     left, unplaced, base_files = _introduced(findings, facts.present, root, base)
@@ -323,8 +322,10 @@ def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...
              not in label_summary.spans or fl.finding.mention.kind not in ("name", "path")]
     flags += [Flag(f, reason) for f, reason in label_flags]
     cut = None
+    # A repository the cache answered read all of history, so the window never cut it.
     if limit is not None and any(fl.reason == "added-unknown" and fl.finding.kind in WINDOWED for fl in flags) and (
-            history.longer_than(root, limit, head) or any(history.longer_than(n.root, limit) for n in subs)):
+            (not history.read_whole(root) and history.longer_than(root, limit, head))
+            or any(not history.read_whole(n.root) and history.longer_than(n.root, limit) for n in subs)):
         cut = limit
         # Undated only because the walk stopped at the window: never "never in this repository"
         flags = [replace(fl, reason="added-unwindowed") if fl.reason == "added-unknown" and fl.finding.kind in WINDOWED

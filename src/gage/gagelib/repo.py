@@ -367,13 +367,22 @@ def root_commit(root: Path, start: list[str]) -> str:
     return min(_git(root, "rev-list", "--max-parents=0", *start).decode().split())
 
 
-def attributes_fingerprint(root: Path) -> str:
-    """Every attributes file git reads here, as text: the walk's pathspec weighs them."""
-    tracked = _git(root, "ls-files", "-z", "--", ":(glob)**/.gitattributes").decode().split("\0")
+def walk_fingerprint(root: Path) -> str:
+    """What decides a diff's reading beside its commit, as text: every attributes file git
+    reads here (tracked or not, the repository's, the user's and the system's, since the
+    walk's pathspec weighs them) and the configuration that steers attributes and diffs.
+    Paths are relative to `root`, so a clone elsewhere reads the same."""
+    found = _git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
+                 ":(glob)**/.gitattributes").decode().split("\0")
+    named = [(p, root / p) for p in sorted(set(found) - {""})]
     info = Path(_git(root, "rev-parse", "--git-path", "info/attributes").decode().strip())
-    files = [root / p for p in sorted(t for t in tracked if t)] + [
-        info if info.is_absolute() else root / info, user_attributes_file(root)]
-    return "\0".join(f"{f}\0{f.read_text(errors='replace') if f.is_file() else ''}" for f in files)
+    named.append(("info/attributes", info if info.is_absolute() else root / info))
+    named.append(("user", user_attributes_file(root)))
+    system = _git(root, "var", "GIT_ATTR_SYSTEM", ok=(0, 1, 128, 129)).decode().strip()
+    named.append(("system", Path(system) if system else Path("/etc/gitattributes")))
+    config = _git(root, "config", "--get-regexp", r"^(diff|attr|core\.attributesfile)\b", ok=(0, 1)).decode()
+    return "\0".join([config, *(f"{name}\0{f.read_text(errors='replace') if f.is_file() else ''}"
+                                 for name, f in named)])
 
 
 def history_reach(root: Path, rev: str | None = WORKTREE) -> int | None:
