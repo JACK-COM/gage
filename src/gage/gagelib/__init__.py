@@ -1,3 +1,3 @@
 """Gage: finds documentation that no longer matches the code under it."""
 
-__version__ = "0.12.0"
+__version__ = "0.13.0"
