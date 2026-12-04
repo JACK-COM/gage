@@ -1,0 +1,39 @@
+# Gage on its own pull requests: a doc a change makes false fails the check, with a note on
+# the line. Two jobs show the two ways a team can see the flags: GitHub's own notes, and a
+# JUnit report read by a reporter action a team may already run.
+name: docs
+
+on: pull_request
+
+jobs:
+  notes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv tool install git+https://github.com/JACK-COM/gage && uv tool install ast-grep-cli
+      - run: gage check "origin/$BASE...HEAD" --format github
+        env:
+          BASE: ${{ github.base_ref }}
+
+  junit:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv tool install git+https://github.com/JACK-COM/gage && uv tool install ast-grep-cli
+      - run: gage check "origin/$BASE...HEAD" --format junit > gage.xml
+        env:
+          BASE: ${{ github.base_ref }}
+      - if: always()
+        uses: mikepenz/action-junit-report@v6
+        with:
+          report_paths: gage.xml
+          check_name: docs drift (JUnit)
