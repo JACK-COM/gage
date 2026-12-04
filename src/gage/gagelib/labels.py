@@ -375,6 +375,11 @@ def catalogs_named(root: Path, paths: list[str], rev: str | None) -> list[str]:
     return sorted(p for p, s in states.items() if s.get(CATALOG_ATTR) not in (None, "unset", "unspecified"))
 
 
+def untracked_catalogs(root: Path) -> list[str]:
+    """The files `gage-catalog` marks that git does not track: unstaged, they read as no catalog."""
+    return catalogs_named(root, repo.untracked(root), None)
+
+
 def catalogs(root: Path, tracked: list[str], rev: str | None) -> Catalogs:
     """The catalogs `tracked` holds at `rev` (those the `gage-catalog` attribute marks), read."""
     paths = catalogs_named(root, tracked, rev)
@@ -564,6 +569,7 @@ class Summary:
     errors: list[str] = field(default_factory=list)
     # (doc, line, text) of code spans a catalog holds: UI text, so never read as code names
     spans: set[tuple[str, int, str]] = field(default_factory=set)
+    untracked: list[str] = field(default_factory=list)  # catalogs marked but never staged
 
 
 def check_labels(root: Path, tracked: list[str], docs: list[str], read: Callable[[list[str]], dict[str, str]],
@@ -584,7 +590,8 @@ def check_labels(root: Path, tracked: list[str], docs: list[str], read: Callable
                 else resolve.Finding(m, "unknown-label", m.text) for m in missing
                 if m.kind != CODE_LABEL or m.text in dated]
     found, spans = _settle(found, set(missing), {f.mention for f in findings})
-    return found, findings, Summary(len(marked), len(found), len(cats.paths), cats.count, errors, spans)
+    return found, findings, Summary(len(marked), len(found), len(cats.paths), cats.count, errors, spans,
+                                    untracked_catalogs(root) if rev is None and not cats.paths else [])
 
 
 def _settle(found: list[Mention], missing: set[Mention], flagged: set[Mention]

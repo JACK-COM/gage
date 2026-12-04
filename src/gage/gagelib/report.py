@@ -63,11 +63,20 @@ def _why(f: Finding, never: str = "never in this repository") -> str:
     return f"{part}{never}" if part else never
 
 
+def untracked_line(paths: list[str]) -> str:
+    """The catalogs marked but not tracked, which no run reads, and how to read them."""
+    shown = ", ".join(paths[:5]) + (f" and {len(paths) - 5} more" if len(paths) > 5 else "")
+    it = "it" if len(paths) == 1 else "them"
+    return f"Marked gage-catalog but not tracked by git, so not read: {shown}. Stage {it} (git add) to read {it}."
+
+
 def label_lines(s: labels.Summary) -> list[str]:
     """What a run read for UI labels, when docs declare them, and every value it refused."""
     out = [f"UI labels: {s.labels} in {s.docs} doc{'s' * (s.docs != 1)} marking them (gage-label), against "
            f"{s.catalogs} catalog{'s' * (s.catalogs != 1)} of {s.strings:,} strings (gage-catalog)"] if s.docs else []
-    if s.docs and not s.catalogs:
+    if s.untracked:
+        out.append(untracked_line(s.untracked))
+    elif s.docs and not s.catalogs:
         out.append("No file is marked gage-catalog, so every label reads as in no catalog: mark the catalogs.")
     return out + [f"Not read as labels: {e}" for e in s.errors]
 
@@ -367,7 +376,8 @@ def check_text(r: CheckResult) -> str:
 
 
 def _labels_json(s: labels.Summary) -> dict[str, object]:
-    return {"docs": s.docs, "labels": s.labels, "catalogs": s.catalogs, "strings": s.strings, "errors": s.errors}
+    return {"docs": s.docs, "labels": s.labels, "catalogs": s.catalogs, "strings": s.strings, "errors": s.errors,
+            "untracked_catalogs": s.untracked}
 
 
 def window_note(cut: int) -> str:

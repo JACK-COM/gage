@@ -390,6 +390,8 @@ def _label_lines(root: Path, tracked: list[str], docs: list[str]) -> None:
     """The UI-label declarations: which files are catalogs and how which docs mark a label."""
     cats = labels.catalogs(root, tracked, None)
     marked, errors = labels.declared(root, docs, None)
+    # Listing untracked files costs a walk of the work tree: only where it explains a miss.
+    untracked = labels.untracked_catalogs(root) if marked and not cats.paths else []
     if not cats.paths and not marked and not errors:
         print("\nUI labels: none declared. To check the interface text docs cite against string catalogs,\n"
               "mark the catalogs and say how docs mark a label, in .gitattributes:\n"
@@ -407,7 +409,9 @@ def _label_lines(root: Path, tracked: list[str], docs: list[str]) -> None:
         by[key] = by.get(key, 0) + 1
     for key, n in sorted(by.items()):
         print(f"  gage-label={key}: {n} doc{'s' * (n != 1)}")
-    if marked and not cats.paths:
+    if untracked:
+        print(f"  {report.untracked_line(untracked)}")
+    elif marked and not cats.paths:
         print("  No file is marked gage-catalog, so every label reads as in no catalog.")
     for e in errors:
         print(f"  Not read as labels: {e}")

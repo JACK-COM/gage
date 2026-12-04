@@ -245,6 +245,27 @@ class ScopeTest(unittest.TestCase):
         tracked = ["Misc/NEWS.d/3.11.0a1.rst", "Doc/whatsnew/3.13.rst", "Doc/library/os.rst", "memory/archive/old.md"]
         self.assertEqual(scope.docs(tracked, scope.Scope()), ["Doc/library/os.rst"])
 
+    def test_releases_is_history_only_for_versions_and_at_the_root(self) -> None:
+        # A forge's feature named Releases keeps its user guide and API reference under
+        # `releases/`; Django keeps one file per version there.
+        tracked = ["RELEASES.md", "docs/releases/4.2.rst", "docs/releases/v1.0.md", "docs/releases/5.x/5.0.md",
+                   "docs/releases/index.rst", "doc/user/project/releases/index.md", "doc/api/releases.md"]
+        self.assertEqual(scope.history_left_out(tracked, scope.Scope()),
+                         ["RELEASES.md", "docs/releases/4.2.rst", "docs/releases/5.x/5.0.md", "docs/releases/v1.0.md"])
+        self.assertEqual(scope.history_rule("docs/releases/4.2.rst"), "a version's notes, under a releases/ directory")
+        self.assertIsNone(scope.history_rule("doc/user/project/releases/index.md"))
+        # Naming the directory reads its notes, as naming any history directory does.
+        self.assertEqual(scope.docs(tracked, scope.Scope(paths=("docs/releases",))),
+                         ["docs/releases/4.2.rst", "docs/releases/5.x/5.0.md", "docs/releases/index.rst",
+                          "docs/releases/v1.0.md"])
+        self.assertEqual(scope.place(scope.probe("docs/releases")).kind, "history")
+
+    def test_the_builtin_rules_keep_releases_to_versions_and_the_root(self) -> None:
+        rules = {line.split()[0] for line in scope.builtin_rules()}
+        self.assertTrue({"/RELEASES*", "**/releases/[0-9]*", "**/releases/v[0-9]*/**"} <= rules)
+        self.assertNotIn("**/releases/**", rules)
+        self.assertNotIn("RELEASES*", rules)
+
     def test_a_deprecation_timeline_is_history(self) -> None:
         tracked = ["docs/internals/deprecation.rst", "docs/deprecations.md", "docs/deprecated-apis.md"]
         self.assertEqual(scope.history_left_out(tracked, scope.Scope()),

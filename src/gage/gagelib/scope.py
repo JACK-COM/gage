@@ -190,16 +190,21 @@ def is_doc(path: str) -> bool:
     return path.lower().endswith(DOC_SUFFIXES) or is_rst(path)
 # History documents record what changed, so they name removed code on purpose: a
 # changelog, release notes, a changesets queue. They are left out unless asked for.
-# `history`, `news` and `changes` are ordinary page names too, so they count only at the
-# repository root, where they are a changelog by convention. A version suffix
+# `history`, `news`, `changes` and `releases` are ordinary page names too, so they count
+# only at the repository root, where they are a changelog by convention. A version suffix
 # (`CHANGELOG-1.x`) and a locale tag (`CHANGELOG.zh-CN`) both match.
 _SUFFIX = r"([-_.]v?\d[\w.]*)?(\.[a-z]{2}([-_][a-z]{2,4})?)?"
 # A deprecation timeline (Django's `deprecation.txt`) lists what each release removes.
-HISTORY_FILE = re.compile(rf"(changelog|releases|release[-_]?notes|deprecations?|deprecation[-_]timeline){_SUFFIX}", re.I)
-ROOT_HISTORY_FILE = re.compile(rf"(changes|history|news){_SUFFIX}", re.I)
+HISTORY_FILE = re.compile(rf"(changelog|release[-_]?notes|deprecations?|deprecation[-_]timeline){_SUFFIX}", re.I)
+ROOT_HISTORY_FILE = re.compile(rf"(changes|history|news|releases){_SUFFIX}", re.I)
+# `releases/` is also a product feature in a forge's docs (GitLab's
+# `doc/user/project/releases/`), so only a version-named child of it is history (Django's
+# `docs/releases/4.2.txt`).
+VERSIONED_DIR = "releases"
+VERSION_NAME = re.compile(r"v?\d", re.I)
 # A blog announces releases, so its posts name what each release removed.
 HISTORY_DIRS = frozenset({"changelog", "changelogs", "release-notes", "release_notes", "releasenotes",
-                          "releases", ".changeset", ".changesets", "blog",
+                          ".changeset", ".changesets", "blog",
                           "news.d", "whatsnew",  # CPython's per-release fragments and What's New
                           "archive", "archives", "archived"})
 # The attributes a repository (or a user, through core.attributesFile) sets to override
@@ -239,12 +244,15 @@ def third_party(path: str) -> bool:
 
 def history_rule(path: str) -> str | None:
     """The built-in rule that makes `path` a history document, fit to print, or None: a
-    changelog-like file name, or a file under a release-notes, changelog or blog directory."""
+    changelog-like file name, a file under a release-notes, changelog or blog directory, or
+    a version-named file or folder under a releases directory."""
     *dirs, name = path.split("/")
     stem = name.rsplit(".", 1)[0] if is_doc(path) or name.lower().endswith(UNREAD_SUFFIXES) else name
     if HISTORY_FILE.fullmatch(stem) or (not dirs and ROOT_HISTORY_FILE.fullmatch(stem)):
         return f"a changelog by its name, {name}"
     hit = next((d for d in dirs if d.lower() in HISTORY_DIRS), None)
+    if hit is None and _versioned_notes([*dirs, name]):
+        return f"a version's notes, under a {VERSIONED_DIR}/ directory"
     return f"under {'an' if hit[0] in 'aeiou' else 'a'} {hit}/ directory" if hit else None
 
 
@@ -288,9 +296,17 @@ def place(path: str, attrs: dict[str, str] | None = None) -> Verdict:
     return Verdict("doc", "read")
 
 
+def _versioned_notes(parts: list[str]) -> bool:
+    """Whether a path's `releases/` directory holds it under a version's name."""
+    return any(d.lower() == VERSIONED_DIR and VERSION_NAME.match(parts[i + 1]) for i, d in enumerate(parts[:-1]))
+
+
 def probe(root: str) -> str:
-    """The path asked about for a directory given on the command line: a doc inside it."""
-    return root.rstrip("/") + "/x.md"
+    """The path asked about for a directory given on the command line: a doc inside it. In
+    a `releases/` directory the doc is named for a version, so naming the directory reads
+    its notes and `gage scope` groups them under it."""
+    root = root.rstrip("/")
+    return root + ("/0.md" if root.rsplit("/", 1)[-1].lower() == VERSIONED_DIR else "/x.md")
 
 
 def attr_paths(tracked: list[str], scope: Scope) -> list[str]:
@@ -304,8 +320,9 @@ def builtin_rules() -> list[str]:
     """The built-in rules as .gitattributes lines to copy and negate. They approximate the
     rules: Gage matches ignoring case and only a version or locale after a changelog's name
     (`CHANGELOG-1.x`, not `CHANGELOG-guide`), and git patterns honour case."""
-    hist = ["CHANGELOG*", "RELEASES*", "RELEASE-NOTES*", "RELEASE_NOTES*", "RELEASENOTES*",
-            "/CHANGES*", "/HISTORY*", "/NEWS*"] + [f"**/{d}/**" for d in sorted(HISTORY_DIRS)]
+    hist = ["CHANGELOG*", "RELEASE-NOTES*", "RELEASE_NOTES*", "RELEASENOTES*",
+            "/CHANGES*", "/HISTORY*", "/NEWS*", "/RELEASES*"] + [f"**/{d}/**" for d in sorted(HISTORY_DIRS)] + [
+            f"**/{VERSIONED_DIR}/{v}[0-9]*{d}" for v in ("", "v") for d in ("", "/**")]
     third = [g for g in THIRD_PARTY_GLOBS if g.endswith("/**")]  # lockfiles hold no docs
     return [f"{p:<22} gage-history" for p in hist] + [f"{p:<22} gage-ignore" for p in third]
 

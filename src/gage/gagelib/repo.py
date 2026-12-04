@@ -233,6 +233,15 @@ def tracked(root: Path, rev: str | None = WORKTREE) -> list[str]:
     return [p for p in out.decode("utf-8", "replace").split("\0") if p]
 
 
+def untracked(root: Path) -> list[str]:
+    """The files git does not track and does not ignore: never read, so a file marked for a
+    run and left here is one to name. A plain directory has none."""
+    if root.resolve() in _PLAIN:
+        return []
+    return [p for p in _git(root, "ls-files", "-z", "--others", "--exclude-standard").decode(
+        "utf-8", "replace").split("\0") if p]
+
+
 def read_many(root: Path, paths: list[str], rev: str) -> dict[str, str]:
     """Many files' text at `rev` (INDEX or a commit) through one `git cat-file --batch`,
     so a check over thousands of docs starts one process, not thousands. A path the

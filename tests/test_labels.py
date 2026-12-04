@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "gage"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from gagelib import cli, labels  # noqa: E402
+from gagelib import cli, labels, repo  # noqa: E402
 from test_repo_cli import TempRepo, git  # noqa: E402
 
 
@@ -182,6 +182,28 @@ class LabelAuditTest(TempRepo):
         self.assertIn("UI labels: 1 catalog (gage-catalog), 2 strings", out.getvalue())
         self.assertIn("  catalog      locale/en.po", out.getvalue())
         self.assertIn("  gage-label=bold: 1 doc", out.getvalue())
+
+    def test_a_marked_catalog_git_does_not_track_is_named(self) -> None:
+        # Only tracked files are read: an unstaged catalog once read as "No file is marked".
+        self.commit({".gitattributes": "locale/*.po gage-catalog\nui/*.po gage-catalog\ndocs/** gage-label=bold\n",
+                     "locale/en.po": None}, "untracks")
+        (self.root / "ui").mkdir()
+        (self.root / "ui" / "fr.po").write_text('msgid "Save draft"\nmsgstr ""\n')
+        self.assertEqual(self.audit()["labels"]["untracked_catalogs"], ["ui/fr.po"])
+        for argv in (["scope"], ["audit", "--all"]):
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                cli.main([*argv, "--root", str(self.root)])
+            with self.subTest(argv=argv):
+                self.assertIn("Marked gage-catalog but not tracked by git, so not read: ui/fr.po. "
+                              "Stage it (git add) to read it.", out.getvalue())
+                self.assertNotIn("No file is marked gage-catalog", out.getvalue())
+
+    def test_a_check_never_lists_untracked_files(self) -> None:
+        # `check` reads the index or commits, where an untracked file plays no part.
+        with unittest.mock.patch.object(repo, "untracked", side_effect=AssertionError("listed untracked files")):
+            labels.check_labels(self.root, repo.tracked(self.root), ["docs/guide.md"],
+                                lambda ds: {d: (self.root / d).read_text() for d in ds}, repo.INDEX)
 
     def test_no_declaration_reads_no_labels(self) -> None:
         self.commit({".gitattributes": None}, "undeclare")
