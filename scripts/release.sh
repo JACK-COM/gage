@@ -40,6 +40,12 @@ over="$(find "$src" -name "*.py" -not -path "*/__pycache__/*" -exec wc -l {} + |
 "$repo/../panoply-lib/sync.sh" --check gage
 make -C "$repo" test
 
+# The GitHub release's notes: the file NOTES names, or the draft from the commits since
+# the last tag. A range holding only version stamps drafts nothing and stops here.
+notes="$(mktemp)"; tarball=""; trap 'rm -f "$notes" "$tarball"' EXIT
+if [[ -n "${NOTES:-}" ]]; then cp "$NOTES" "$notes"; else "$repo/../panoply-lib/release-notes.sh" draft "$repo" > "$notes"; fi
+[[ -n "$(tr -d '[:space:]' < "$notes")" ]] || { echo "no release notes since the last tag; pass NOTES=<file>" >&2; exit 1; }
+
 sed -i.bak -E "s/^__version__ = \"[^\"]+\"/__version__ = \"$version\"/" "$src/gagelib/__init__.py" && rm "$src/gagelib/__init__.py.bak"
 grep -q "^__version__ = \"$version\"" "$src/gagelib/__init__.py" || {
   git -C "$repo" checkout -- src/gage/gagelib/__init__.py; echo "could not stamp the version" >&2; exit 1; }
@@ -51,7 +57,7 @@ git -C "$repo" push -q origin main "v$version"
 
 # GAGE_RELEASE_BASE lets a dry run fetch from a local directory instead of GitHub
 url="${GAGE_RELEASE_BASE:-https://github.com/JACK-COM/gage/archive/refs/tags}/v$version.tar.gz"
-tarball="$(mktemp)"; trap 'rm -f "$tarball"' EXIT
+tarball="$(mktemp)"
 curl -fsSL -o "$tarball" "$url"
 sha="$(shasum -a 256 "$tarball" | cut -d' ' -f1)"
 [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || { echo "bad sha256 for $url" >&2; exit 1; }
@@ -62,6 +68,8 @@ git -C "$tap" commit -q -m "feat: updates Gage to $version
 
 - Points the formula at the v$version tarball" -- Formula/gage.rb
 git -C "$tap" push -q origin main
+"$repo/../panoply-lib/release-notes.sh" publish "$repo" "$version" "$notes" ||
+  echo "no GitHub release made; run ../panoply-lib/release-notes.sh publish $repo $version" >&2
 
 echo "released $version ($sha)"
 echo "upgrade:  brew update && brew upgrade jack-com/panoply/gage"
