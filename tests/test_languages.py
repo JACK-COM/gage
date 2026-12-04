@@ -123,6 +123,7 @@ class LanguagesTest(unittest.TestCase):
         self.config.write_text("{not json")
         self.assertIn("so no language you added is read", self.gage("languages").stdout)
 
+    @unittest.skipUnless(HAS_AST_GREP, "probe refuses a missing ast-grep before it reads the name")
     def test_probe_refuses_a_name_that_is_not_a_language(self) -> None:
         f = self.tmp / "a.rs"
         f.write_text("fn a() {}\n")
