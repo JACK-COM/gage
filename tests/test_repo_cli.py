@@ -1951,13 +1951,14 @@ class SuspectTest(TempRepo):
 
     def commit(self, files: dict[str, str | None], msg: str = "c") -> None:
         # Commits a day apart: blame compares commit times, which one second cannot order.
-        # The shared helper clears GIT_* variables, so this one commits by itself.
+        # Takes the shared helper's scrubbed environment: inside a `git commit -a` hook an
+        # inherited GIT_INDEX_FILE would stage these files into the outer repository's index.
         self.when = getattr(self, "when", 1_700_000_000) + 86_400
         for rel, body in files.items():
             (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
             (self.root / rel).write_text(body or "", encoding="utf-8")
         stamp = f"{self.when} +0000"
-        env = {**os.environ, "GIT_COMMITTER_DATE": stamp, "GIT_AUTHOR_DATE": stamp}
+        env = {**repo.scrubbed(), "GIT_COMMITTER_DATE": stamp, "GIT_AUTHOR_DATE": stamp}
         for args in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c",
                                     f"core.hooksPath={os.devnull}", "-c", "commit.gpgsign=false", "commit", "-q", "-m", msg]):
             subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True, env=env)
