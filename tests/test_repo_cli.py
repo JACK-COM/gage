@@ -154,7 +154,7 @@ class RepoTest(TempRepo):
         """Where `git grep -P` finds a committed match, the probe must say PCRE is there."""
         self.commit({"a.py": "x = 1\n"})
         if subprocess.run(["git", "-C", str(self.root), "grep", "-q", "-P", "x"],
-                          env=repo.clean_env(self.root)).returncode != 0:
+                          env=repo.clean_env(self.root), check=False).returncode != 0:
             self.skipTest("this git has no PCRE")
         self.assertTrue(repo._has_pcre(self.root))
 
@@ -1085,7 +1085,7 @@ class ScopeWriteTest(TempRepo):
         (self.root / ".gitattributes").write_bytes(b"# caf\xe9\n*.png binary\n")
         run = subprocess.run([sys.executable, str(Path(cli.__file__).parents[1] / "gage.py"), "scope", "blog",
                               "--mark", "read", "--dry-run", "--root", str(self.root)],
-                             capture_output=True, env={**os.environ, "PYTHONIOENCODING": "utf-8:strict"})
+                             capture_output=True, env={**os.environ, "PYTHONIOENCODING": "utf-8:strict"}, check=False)
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn(b"Dry run", run.stdout)
 

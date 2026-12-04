@@ -39,7 +39,7 @@ class LanguagesTest(unittest.TestCase):
     def gage(self, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
         env = {**scrubbed(), "PANOPLY_CONFIG": str(self.config)}
         return subprocess.run([sys.executable, str(GAGE), *args], cwd=cwd or self.tmp, env=env,
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, check=False)
 
     def rows(self, rows: dict[str, object]) -> Path:
         p = self.tmp / "rows.json"
@@ -138,7 +138,7 @@ class LanguagesTest(unittest.TestCase):
                 "print(sorted(d.name for d in structure.definitions({'lib.rs': 'fn send_bill() {}\\n'})[0]))"
                 % str(GAGE.parent))
         run = subprocess.run([sys.executable, "-c", code], env={**os.environ, "PANOPLY_CONFIG": str(self.config)},
-                             capture_output=True, text=True)
+                             capture_output=True, text=True, check=False)
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn("send_bill", run.stdout)
 

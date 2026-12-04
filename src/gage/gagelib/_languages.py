@@ -1,4 +1,4 @@
-# GENERATED from panoply-lib/languages.py (922fd81) by sync.sh: edit the source and rerun sync.sh, never this copy.
+# GENERATED from panoply-lib/languages.py (1f22ed6) by sync.sh: edit the source and rerun sync.sh, never this copy.
 """languages: where each language ast-grep parses keeps its names, definitions and comments.
 
 One row per ast-grep language:
@@ -329,7 +329,7 @@ def scan(rules, paths, cwd=None, timeout=60):
     is ast-grep's JSON match: `ruleId`, `file`, `text` and `range` (0-based `start` and `end`
     lines and columns, and `byteOffset`)."""
     r = subprocess.run(["ast-grep", "scan", "--inline-rules", rules, "--json=stream", *map(str, paths)],
-                       cwd=cwd, capture_output=True, text=True, timeout=timeout)
+                       cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False)
     refused = "Cannot parse rule" in r.stderr or r.returncode not in (0, 1)
     # newlines only: a comment's text may hold a form feed or U+2028, which JSON leaves raw
     # and `str.splitlines` would split a match's line at

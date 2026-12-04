@@ -33,7 +33,7 @@ def scrubbed() -> dict[str, str]:
 @lru_cache(maxsize=16)
 def _git_dir(root: Path) -> Path | None:
     run = subprocess.run(["git", "-C", str(root), "rev-parse", "--absolute-git-dir"],
-                         capture_output=True, env=scrubbed())
+                         capture_output=True, env=scrubbed(), check=False)
     return Path(run.stdout.decode().strip()).resolve() if run.returncode == 0 else None
 
 
@@ -81,7 +81,7 @@ def _cmd(root: Path | None, args: tuple[str, ...]) -> list[str]:
 def _git(root: Path | None, *args: str, ok: tuple[int, ...] = (0,), stdin: str | None = None) -> bytes:
     try:
         run = subprocess.run(_cmd(root, args), capture_output=True, env=clean_env(root),
-                             input=stdin.encode("utf-8") if stdin is not None else None)
+                             input=stdin.encode("utf-8") if stdin is not None else None, check=False)
     except FileNotFoundError as e:
         raise RepoError("git is not installed or not on PATH") from e
     if run.returncode not in ok:
@@ -608,7 +608,7 @@ def _has_pcre(root: Path) -> bool:
     unsafe directory) is left for the real search to report."""
     try:
         run = subprocess.run(_cmd(root, ("grep", "-q", "-P", "x", "--", ":(literal)gage-pcre-probe")),
-                             capture_output=True, env=clean_env(root))
+                             capture_output=True, env=clean_env(root), check=False)
     except FileNotFoundError as e:
         raise RepoError("git is not installed or not on PATH") from e
     return b"Perl-compatible" not in run.stderr

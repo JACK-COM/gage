@@ -34,7 +34,7 @@ def roles(root: Path) -> tuple[dict[str, str] | None, str]:
     try:
         # Scrubbed like a git call, so a hook's index variables never reach Locket.
         run = subprocess.run([exe, "roles", str(root), "--json"], capture_output=True, text=True, cwd=root,
-                             env=repo.clean_env(root), stdin=subprocess.DEVNULL, timeout=TIMEOUT)
+                             env=repo.clean_env(root), stdin=subprocess.DEVNULL, timeout=TIMEOUT, check=False)
     except (OSError, subprocess.SubprocessError) as e:
         return None, f"`locket roles` did not run ({e.__class__.__name__}), {_FALLBACK}"
     if run.returncode != 0:
