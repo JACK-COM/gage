@@ -26,8 +26,9 @@ def scrubbed() -> dict[str, str]:
 
 
 def git(root: Path, *args: str) -> None:
-    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=root, check=True,
-                   capture_output=True, env=scrubbed())
+    # Unsigned, as the fixture's are: a global commit.gpgsign would wait on the signer.
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
+                   cwd=root, check=True, capture_output=True, env=scrubbed())
 
 
 class LanguagesTest(unittest.TestCase):

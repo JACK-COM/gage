@@ -6,6 +6,7 @@ import os
 import sqlite3
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 from contextlib import redirect_stderr, redirect_stdout
@@ -15,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "gage"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from gagelib import audit, cli, history, removalcache, repo  # noqa: E402
-from test_repo_cli import TempRepo, git  # noqa: E402
+from test_repo_cli import TempRepo, git, git_out  # noqa: E402
 
 
 class CacheTest(TempRepo):
@@ -121,6 +122,56 @@ class CacheTest(TempRepo):
         full = path.stat().st_size
         removalcache.Store(path, "new").close()
         self.assertLess(path.stat().st_size, full * 0.6)   # the commit table stays; the walk's rows go
+
+    def test_prune_keeps_the_walks_a_fill_used_and_drops_the_rest(self) -> None:
+        with unittest.mock.patch.dict(os.environ, {"GAGE_CACHE": self.cache.name}):
+            with redirect_stdout(io.StringIO()):
+                cli.main(["cache", "--root", str(self.root)])
+            (path,) = Path(self.cache.name).glob("*.sqlite")
+            head = git_out(self.root, "rev-parse", "HEAD")
+            old = removalcache.Store(path, "an older scope")   # used now, as a recent run's would be
+            old.add(["a" * 40, head], [("a" * 40, "2026-01-01", {"stale_word"})])
+            old.close()
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(cli.main(["cache", "--prune", "--root", str(self.root)]), 0)
+            self.assertIn("dropped 1 older walk this run did not use", out.getvalue())
+            db = sqlite3.connect(path)
+            self.assertEqual(db.execute("SELECT count(*) FROM walks WHERE key = 'an older scope'").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT count(*) FROM commits WHERE sha = ?", ("a" * 40,)).fetchone(), (0,))
+            # A commit the kept walks also read stays.
+            self.assertEqual(db.execute("SELECT count(*) FROM commits WHERE sha = ?", (head,)).fetchone(), (1,))
+            db.close()
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(cli.main(["cache", "--prune", "--root", str(self.root)]), 0)
+            self.assertNotIn("dropped", out.getvalue())
+            with unittest.mock.patch.object(history, "record", side_effect=AssertionError("walked")), \
+                    unittest.mock.patch.object(history, "_parse_paths", side_effect=AssertionError("walked paths")):
+                history.removals(self.root, {"gone_name"}, exclude=audit.OWN_CODE)
+                history.path_changes(self.root)
+
+    def test_a_walk_pruned_under_a_run_refuses_its_reads_and_writes(self) -> None:
+        path = Path(self.cache.name) / "p.sqlite"
+        run = removalcache.Store(path, "a running walk")
+        run.add(["b" * 40], [("b" * 40, "2026-01-01", {"word"})])
+        removalcache.prune(path, time.time() + 1)    # another process prunes everything
+        for call in (lambda: run.add(["c" * 40], []), lambda: run.removals({"word"}, ["b" * 40]),
+                     lambda: run.paths(["b" * 40])):
+            with self.assertRaisesRegex(sqlite3.OperationalError, "pruned this walk"):
+                call()
+        run.close()
+        db = sqlite3.connect(path)
+        self.assertEqual(db.execute("SELECT count(*) FROM walked").fetchone(), (0,))   # nothing written orphaned
+        db.close()
+
+    def test_a_failed_prune_keeps_the_fill_and_exits_0(self) -> None:
+        with unittest.mock.patch.dict(os.environ, {"GAGE_CACHE": self.cache.name}), \
+                unittest.mock.patch.object(history, "prune", side_effect=sqlite3.OperationalError("locked")):
+            err = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                self.assertEqual(cli.main(["cache", "--prune", "--root", str(self.root)]), 0)
+        self.assertIn("could not prune the removal cache", err.getvalue())
 
     def test_only_attributes_the_walk_reads_start_a_new_walk(self) -> None:
         before = repo.walk_fingerprint(self.root)

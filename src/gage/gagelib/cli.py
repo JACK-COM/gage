@@ -12,6 +12,7 @@ import os
 import sqlite3
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Iterable
 from collections.abc import Set as AbstractSet
 from dataclasses import replace
@@ -180,12 +181,22 @@ def cmd_cache(a: argparse.Namespace) -> int:
         raise UsageError(f"{removalcache.ENV} is not set, so there is no cache to fill; "
                          f"set it to 1 or to a directory")
     root = find_root(Path(a.root or ".").resolve())
+    started = time.time()
     try:
         n = history.fill(root, where, audit.OWN_CODE)
     except (sqlite3.Error, OSError) as e:
         print(f"gage: the removal cache in {where} could not be used ({e})", file=sys.stderr)
         return 2
     print(f"gage: the removal cache in {where} holds all {n:,} commits of this repository's history")
+    if a.prune:
+        # A failed prune leaves a filled cache, which a CI job must still save: warn only.
+        try:
+            dropped = history.prune(root, where, started)
+        except (sqlite3.Error, OSError) as e:
+            print(f"gage: could not prune the removal cache in {where} ({e})", file=sys.stderr)
+            return 0
+        if dropped:
+            print(f"gage: dropped {dropped} older {'walk' if dropped == 1 else 'walks'} this run did not use")
     return 0
 
 
@@ -516,6 +527,10 @@ def parser() -> argparse.ArgumentParser:
         "cache", help=f"read the history the removal cache lacks, so later runs and CI jobs start warm ({removalcache.ENV})"
     )
     c.add_argument("--root", help="start the repository search here (default: the current directory)")
+    c.add_argument("--prune", action="store_true",
+                   help="then drop every walk this run did not use: one left by an older scope, "
+                        ".gitattributes setting or Gage version, which otherwise stays 30 days; run it "
+                        "where no other gage uses the same cache")
     c.set_defaults(fn=cmd_cache)
     languagescmd.add_parser(sub)
     s = sub.add_parser(

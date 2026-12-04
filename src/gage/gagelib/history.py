@@ -69,6 +69,15 @@ def removals(root: Path, words: Iterable[str], exclude: Iterable[str], rev: str 
     return _mark_vendored(root, {w: change for w, (_, change) in claimed.items()})
 
 
+def prune(root: Path, where: Path, since: float, rev: str | None = repo.WORKTREE) -> int:
+    """Drop every walk of this repository's cache unused since `since`. `since` must precede
+    a `fill` in this process, whose walks it then keeps; any later `since` drops them too."""
+    start = repo._history_start(root, rev)
+    if start is None:
+        return 0
+    return removalcache.prune(where / f"{repo.root_commit(root, start)}.sqlite", since)
+
+
 def fill(root: Path, where: Path, exclude: Iterable[str], rev: str | None = repo.WORKTREE) -> int:
     """Read every commit up to `rev` the removal cache in `where` lacks, for the walks
     `removals` and `path_changes` use, and return how many commits the cache holds for it. A cache

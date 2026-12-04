@@ -15,6 +15,7 @@ import sys
 import time
 from array import array
 from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from .model import Change
@@ -57,6 +58,45 @@ def open_store(path: Path, walk: str) -> Store:
         return Store(path, walk)
 
 
+def _drop(db: sqlite3.Connection, before: float) -> int:
+    """Delete every walk last used before `before`, and the commits only those walks read;
+    return how many walks went."""
+    old = [i for (i,) in db.execute("SELECT id FROM walks WHERE used < ?", (before,))]
+    for i in old:
+        for table in ("walked", "removed", "paths"):
+            db.execute(f"DELETE FROM {table} WHERE walk = ?", (i,))
+        db.execute("DELETE FROM walks WHERE id = ?", (i,))
+    if old:
+        db.execute("DELETE FROM commits WHERE id NOT IN (SELECT commit_id FROM walked)")
+    db.commit()
+    return len(old)
+
+
+def _compact(db: sqlite3.Connection, path: Path) -> None:
+    """Give deleted rows' space back: they only free pages inside the file, and a CI cache
+    step moves the whole file. Best effort: it needs free disk about the file's size, and
+    the rows it compacts are already gone."""
+    try:
+        db.execute("VACUUM")
+    except sqlite3.Error as e:
+        print(f"gage: the removal cache {path} could not be compacted ({e})", file=sys.stderr)
+
+
+def prune(path: Path, since: float) -> int:
+    """`_drop` at `since` on the file at `path`, then compact it: a walk an older scope,
+    `.gitattributes` setting or Gage version left waits out STALE_SECONDS otherwise."""
+    if not path.exists():
+        return 0
+    db = sqlite3.connect(path, timeout=120)
+    try:
+        dropped = _drop(db, since)
+        if dropped:
+            _compact(db, path)
+        return dropped
+    finally:
+        db.close()
+
+
 class Store:
     """One repository's cache file, for one walk `key`."""
 
@@ -80,26 +120,30 @@ class Store:
             self.db.execute("INSERT INTO walks (key, used) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET used = ?",
                             (walk, now, now))
             self.walk = int(self.db.execute("SELECT id FROM walks WHERE key = ?", (walk,)).fetchone()[0])
-            stale = self.db.execute("SELECT id FROM walks WHERE used < ?", (now - STALE_SECONDS,)).fetchall()
-            for (old,) in stale:
-                for table in ("walked", "removed", "paths"):
-                    self.db.execute(f"DELETE FROM {table} WHERE walk = ?", (old,))
-                self.db.execute("DELETE FROM walks WHERE id = ?", (old,))
-            self.db.commit()
+            stale = _drop(self.db, now - STALE_SECONDS)
         except sqlite3.Error:
             self.db.close()
             raise
         if stale:
-            # Deleted rows only free pages inside the file, and a CI cache step moves the
-            # whole file every job, so give the space back. Best effort: it needs free disk
-            # about the file's size, and the rows it compacts are already gone.
-            try:
-                self.db.execute("VACUUM")
-            except sqlite3.Error as e:
-                print(f"gage: the removal cache {path} could not be compacted ({e})", file=sys.stderr)
+            _compact(self.db, path)
 
     def close(self) -> None:
         self.db.close()
+
+    @contextmanager
+    def _live(self, write: bool) -> Iterator[None]:
+        """One transaction in which this walk still exists. `gage cache --prune` in another
+        process may delete it, and rows written under its freed id, or a read finding none,
+        would date words wrongly; so this raises, and the run walks history instead."""
+        self.db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+        try:
+            if self.db.execute("SELECT 1 FROM walks WHERE id = ?", (self.walk,)).fetchone() is None:
+                raise sqlite3.OperationalError("another run pruned this walk from the cache")
+            yield
+        except BaseException:
+            self.db.rollback()
+            raise
+        self.db.commit()
 
     def missing(self, commits: list[str]) -> list[str]:
         """Of `commits`, those this walk has not read, in their order."""
@@ -130,27 +174,27 @@ class Store:
         diff removed (a commit absent from it removed nothing). One transaction, so an
         interrupted build keeps every chunk it finished and redoes only the one it was in."""
         rows = list(removed)
-        ids = self._read(read, {sha: date for sha, date, _ in rows})
-        by_word: dict[str, array[int]] = {}
-        for sha, _, words in rows:
-            for w in words:
-                by_word.setdefault(w, array("I")).append(ids[sha])
-        self.db.executemany("INSERT INTO removed (walk, word, ids) VALUES (?, ?, ?)",
-                            ((self.walk, w, a.tobytes()) for w, a in by_word.items()))
-        self.db.commit()
+        with self._live(write=True):
+            ids = self._read(read, {sha: date for sha, date, _ in rows})
+            by_word: dict[str, array[int]] = {}
+            for sha, _, words in rows:
+                for w in words:
+                    by_word.setdefault(w, array("I")).append(ids[sha])
+            self.db.executemany("INSERT INTO removed (walk, word, ids) VALUES (?, ?, ?)",
+                                ((self.walk, w, a.tobytes()) for w, a in by_word.items()))
 
     def add_paths(self, read: list[str], rows: list[tuple[str, str, str, str | None]]) -> None:
         """Record one chunk: every commit of `read` as read, and its deleted or renamed paths,
         (sha, date, old path, new path or None), in the order git printed them."""
-        ids = self._read(read, {sha: date for sha, date, _, _ in rows})
-        seq: dict[int, int] = {}
-        out = []
-        for sha, _, old, new in rows:
-            cid = ids[sha]
-            seq[cid] = seq.get(cid, -1) + 1
-            out.append((self.walk, cid, seq[cid], old, new))
-        self.db.executemany("INSERT OR REPLACE INTO paths VALUES (?, ?, ?, ?, ?)", out)
-        self.db.commit()
+        with self._live(write=True):
+            ids = self._read(read, {sha: date for sha, date, _, _ in rows})
+            seq: dict[int, int] = {}
+            out = []
+            for sha, _, old, new in rows:
+                cid = ids[sha]
+                seq[cid] = seq.get(cid, -1) + 1
+                out.append((self.walk, cid, seq[cid], old, new))
+            self.db.executemany("INSERT OR REPLACE INTO paths VALUES (?, ?, ?, ?, ?)", out)
 
     def removals(self, words: Iterable[str], commits: list[str]) -> dict[str, Change]:
         """For each of `words`, the first of `commits` (the run's walk order) whose diff
@@ -158,6 +202,11 @@ class Store:
         order = {sha: i for i, sha in enumerate(commits)}
         listed = sorted(set(words))
         out: dict[str, Change] = {}
+        with self._live(write=False):
+            self._dates(listed, order, out)
+        return out
+
+    def _dates(self, listed: list[str], order: dict[str, int], out: dict[str, Change]) -> None:
         for i in range(0, len(listed), _IN):
             part = listed[i:i + _IN]
             ids: dict[str, set[int]] = {}
@@ -170,16 +219,16 @@ class Store:
                 if hits:
                     sha, date = min(hits, key=lambda h: order[h[0]])
                     out[w] = Change(sha, date)
-        return out
 
     def paths(self, commits: list[str]) -> list[tuple[str, str, str, str | None]]:
         """(sha, date, old path, new path or None) of every path change `commits` made, in
         their order. Every commit must be read already."""
         held: dict[str, list[tuple[str, str, str | None]]] = {}
-        for sha, date, old, new in self.db.execute(
-                "SELECT c.sha, c.date, p.old, p.new FROM paths p JOIN commits c ON c.id = p.commit_id "
-                "WHERE p.walk = ? ORDER BY p.commit_id, p.seq", (self.walk,)):
-            held.setdefault(sha, []).append((date, old, new))
+        with self._live(write=False):
+            for sha, date, old, new in self.db.execute(
+                    "SELECT c.sha, c.date, p.old, p.new FROM paths p JOIN commits c ON c.id = p.commit_id "
+                    "WHERE p.walk = ? ORDER BY p.commit_id, p.seq", (self.walk,)):
+                held.setdefault(sha, []).append((date, old, new))
         return [(sha, date, old, new) for sha in commits for date, old, new in held.get(sha, ())]
 
     def _shas(self, ids: set[int]) -> Iterator[tuple[int, tuple[str, str]]]:
