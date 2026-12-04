@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import posixpath
+import re
+import secrets
 from datetime import datetime, timezone
 from xml.sax.saxutils import escape, quoteattr
 from typing import TYPE_CHECKING
@@ -402,25 +404,35 @@ def check_codequality(r: CheckResult) -> str:
 
 
 def check_junit(r: CheckResult) -> str:
-    """The check as a JUnit report, which most CI systems read: one test case per doc read,
-    failing on a blocking flag, with flags to check by hand in its output."""
+    """The check as a JUnit report, which most CI systems read. A doc with nothing blocking is
+    one passing test case; a blocking flag is a failing case of its own, carrying `file` and
+    `line`, which a reporter reading those attributes (mikepenz/action-junit-report) places
+    on a pull request's diff. Flags to check by hand go in the doc's first case's output."""
     by_doc: dict[str, list[Flag]] = {}
     for fl in _by_place(r.flags):
         by_doc.setdefault(fl.finding.mention.doc, []).append(fl)
     gate = _gate_problems(r)
-    cases = []
+
+    def case(name: str, path: str, line: int | None, failure: str, out: list[str]) -> str:
+        # a problem of the whole change (path ".") names no file a reporter could place it on
+        where = "" if path == "." else f" file={quoteattr(_xml(path))}" + (f' line="{line}"' if line else "")
+        body = (f"<failure message={quoteattr(_xml(failure))} type=\"drift\">{escape(_xml(failure))}</failure>"
+                if failure else "")
+        if out:
+            body += f"<system-out>{escape(_xml('Check by hand:' + NL + NL.join(out)))}</system-out>"
+        return f"  <testcase classname=\"gage.check\" name={quoteattr(_xml(name))}{where}>{body}</testcase>"
+
+    cases: list[tuple[bool, str]] = []
     for doc in sorted(set(r.docs) | set(by_doc) | {p for p, _ in gate}):
         flags = by_doc.get(doc, [])
-        block = [_flag_line(fl).strip() for fl in flags if fl.blocking]
-        block += [f"{p}: {m}" for p, m in gate if p == doc]
         warn = [_flag_line(fl).strip() for fl in flags if not fl.blocking]
-        body = ""
-        if block:
-            body += (f"<failure message={quoteattr(f'{len(block)} blocking')} type=\"drift\">"
-                     f"{escape(chr(10).join(block))}</failure>")
-        if warn:
-            body += f"<system-out>{escape('Check by hand:' + chr(10) + chr(10).join(warn))}</system-out>"
-        cases.append((bool(block), f"  <testcase classname=\"gage.check\" name={quoteattr(doc)}>{body}</testcase>"))
+        failing = [(f"{doc}:{fl.finding.mention.line} `{fl.finding.mention.text}`", fl.finding.mention.line,
+                    f"`{fl.finding.mention.text}` {_flag_why(fl)}") for fl in flags if fl.blocking]
+        failing += [(f"{doc}: gate", 1, m) for p, m in gate if p == doc]
+        if not failing:
+            cases.append((False, case(doc, doc, None, "", warn)))
+        for i, (name, line, why) in enumerate(failing):
+            cases.append((True, case(name, doc, line, why, warn if i == 0 else [])))
     failures = sum(1 for failed, _ in cases if failed)
     return "\n".join([
         '<?xml version="1.0" encoding="UTF-8"?>',
@@ -428,3 +440,35 @@ def check_junit(r: CheckResult) -> str:
         *(c for _, c in cases),
         "</testsuite>",
     ])
+
+
+NL = "\n"
+# XML 1.0 has no form for these, so a doc quoting one would make the report unreadable
+_XML_ILLEGAL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+def _xml(text: str) -> str:
+    return _XML_ILLEGAL.sub("\ufffd", text)
+
+
+def _command(text: str, prop: bool = False) -> str:
+    """Escapes text for a GitHub workflow command: a property also escapes `:` and `,`."""
+    out = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    return out.replace(":", "%3A").replace(",", "%2C") if prop else out
+
+
+def check_github(r: CheckResult) -> str:
+    """The check as GitHub Actions workflow commands, which a pull request shows as notes on
+    its diff: a blocking flag is an error, a flag to check by hand a warning, each at its doc
+    and line, a path relative to the repository's top level, which GitHub reads against its
+    workspace. The text report follows, since GitHub shows only ten notes of each kind per
+    step and fifty per job, and the log keeps every one. Commands are stopped around it, so
+    nothing a doc quotes can act as one."""
+    def note(level: str, path: str, line: int, title: str, msg: str) -> str:
+        place = "" if path == "." else f"file={_command(path, True)},line={line},"
+        return f"::{level} {place}title={_command(title, True)}::{_command(msg)}"
+    out = [note("error" if fl.blocking else "warning", fl.finding.mention.doc, fl.finding.mention.line,
+                f"gage: {fl.reason}", f"`{fl.finding.mention.text}` {_flag_why(fl)}") for fl in _by_place(r.flags)]
+    out += [note("error", path, 1, "gage: gate", msg) for path, msg in _gate_problems(r)]
+    token = secrets.token_hex(16)
+    return "\n".join([*out, f"::stop-commands::{token}", check_text(r), f"::{token}::"])
