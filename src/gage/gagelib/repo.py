@@ -18,7 +18,6 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
 
-from .model import Change
 
 
 class RepoError(RuntimeError):
@@ -88,6 +87,13 @@ def _git(root: Path | None, *args: str, ok: tuple[int, ...] = (0,), stdin: str |
     if run.returncode not in ok:
         raise RepoError(run.stderr.decode("utf-8", "replace").strip() or f"git {args[0]} failed")
     return run.stdout
+
+
+def lines(raw: bytes) -> list[str]:
+    """Output split at newlines only, as git and ast-grep number lines: `str.splitlines`
+    also splits at a form feed, U+2028 and other separators a file's text may hold."""
+    text = raw.decode("utf-8", "replace")
+    return text.removesuffix("\n").split("\n") if text else []
 
 
 def _stream(root: Path, *args: str, stdin: str | None = None) -> Generator[str, None, None]:
@@ -382,7 +388,7 @@ def subjects(root: Path, shas: set[str]) -> dict[str, str]:
         return {}
     out = _git(root, "log", "--no-walk", "--ignore-missing", "--stdin", "--format=%H%x00%s",
                stdin="\n".join(sorted(shas)) + "\n")
-    rows = (line.split("\0", 1) for line in out.decode("utf-8", "replace").splitlines() if "\0" in line)
+    rows = (line.split("\0", 1) for line in lines(out) if "\0" in line)
     return {sha: subject for sha, subject in rows}
 
 
@@ -410,6 +416,34 @@ def changed(root: Path, base: str, head: str) -> list[tuple[str, str]]:
         got.append((status, tokens[i + width - 1]))
         i += width
     return got
+
+
+def removed_lines(root: Path, base: str, head: str, exclude: Iterable[str]) -> list[tuple[str, str]]:
+    """(path, text) of every line the change from `base` to `head` (INDEX for what is
+    staged) removes from files outside `exclude`. Renames are not paired, so a moved file's
+    every line counts as removed: a move can take a name out of what a search reads."""
+    target = ["--cached", base] if head == INDEX else [base, head]
+    out: list[tuple[str, str]] = []
+    path = ""
+    in_hunk = False  # a file's header lines (`--- a/x`) come before its first hunk
+    for line in _stream(root, "diff", "-U0", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv",
+                        *target, *_pathspec(exclude)):
+        if line.startswith("diff --git "):
+            in_hunk = False
+            path = line.rsplit(" b/", 1)[-1].removesuffix('"')
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and line.startswith("-"):
+            out.append((path, line[1:]))
+    return out
+
+
+def deleted_paths(root: Path, base: str, head: str) -> list[str]:
+    """Each path the change from `base` to `head` deletes, renames away or turns into
+    another type of file."""
+    target = ["--cached", base] if head == INDEX else [base, head]
+    out = _git(root, "diff", "--name-only", "--no-renames", "-z", "--diff-filter=DT", "--no-color", *target)
+    return [p for p in out.decode("utf-8", "replace").split("\0") if p]
 
 
 def added_lines(root: Path, base: str, head: str | None, globs: Iterable[str]) -> dict[str, set[int]]:
@@ -544,7 +578,7 @@ def matches(root: Path, prefixes: Iterable[str], rev: str | None, exclude: Itera
         for batch in _batches(words, PRESENT_BATCH_BYTES // 2):  # the pattern holds each prefix twice
             raw = _git(root, "grep", "-I", "-h", "-o", "-P", "-e", resolve.template_pattern(batch),
                        *_at(rev), *_pathspec(exclude), ok=(0, 1))
-            out += raw.decode("utf-8", "replace").splitlines()
+            out += lines(raw)
         return out
     forms = {**{f"{p}{c}": p for p in words for c in "{%$"}, **{f"{q}{p}{q}": p for p in words for q in "\"'"}}
     return [f"{forms[f]}{{}}" for f in present(root, forms, exclude, whole_word=False, rev=rev)]
@@ -553,9 +587,7 @@ def matches(root: Path, prefixes: Iterable[str], rev: str | None, exclude: Itera
 def word_files(root: Path, words: Iterable[str], rev: str | None, exclude: Iterable[str],
                whole_word: bool = True, *, own: bool = False) -> dict[str, set[str]]:
     """For each of `words`, the tracked text files outside `exclude` holding it, as a whole
-    word or as plain text. Like `present`, one match per position within a batch: a word
-    found only inside a longer one of the same batch at the same place is left out, so a
-    caller reads a missing word as unknown. Words in different batches each match."""
+    word or as plain text."""
     pcre = _has_pcre(root)  # probed once here: the pool's workers would each probe a cold cache
 
     def query(batch: list[str]) -> tuple[list[str], str | None]:
@@ -565,12 +597,21 @@ def word_files(root: Path, words: Iterable[str], rev: str | None, exclude: Itera
             return ["-P", "-e", pattern], None
         args, stdin = _fixed(batch)
         return args + (["-w"] if whole_word else []), stdin
-    return _only_matching(root, words, query, rev, _pathspec(exclude, own=own))
+    return _only_matching(root, words, query, rev, _pathspec(exclude, own=own), plain=not whole_word)
 
 
 def literal_files(root: Path, literals: Iterable[str], rev: str | None, exclude: Iterable[str]) -> dict[str, set[str]]:
     """For each of `literals` (plain text), the tracked files outside `exclude` holding it."""
-    return _only_matching(root, literals, _fixed, rev, _pathspec(exclude))
+    return _only_matching(root, literals, _fixed, rev, _pathspec(exclude), plain=True)
+
+
+def grep_lines(root: Path, args: Iterable[str], rev: str | None, exclude: Iterable[str]) -> set[str]:
+    """The distinct lines, or with `-o` matches, `git grep -h -I` prints for `args` in files
+    outside `exclude` at `rev`: one threaded pass over the tree for a single pattern."""
+    at = _at(rev)  # --cached is an option, before the pattern; a commit follows it
+    out = _git(root, "grep", "-h", "-I", *(at if rev == INDEX else ()), *args, *(() if rev == INDEX else at),
+               *_pathspec(exclude), ok=(0, 1))
+    return set(lines(out))
 
 
 def _fixed(batch: list[str]) -> tuple[list[str], str]:
@@ -580,17 +621,22 @@ def _fixed(batch: list[str]) -> tuple[list[str], str]:
 
 def _only_matching(root: Path, words: Iterable[str],
                    query: Callable[[list[str]], tuple[list[str], str | None]],
-                   rev: str | None, spec: list[str]) -> dict[str, set[str]]:
+                   rev: str | None, spec: list[str], plain: bool = False) -> dict[str, set[str]]:
     """Each matched text to the files holding it, from `git grep -o` over `words` in batches
-    of ONLY_MATCHING_BATCH run side by side; `query` gives a batch's pattern arguments and stdin."""
+    of ONLY_MATCHING_BATCH run side by side; `query` gives a batch's pattern arguments and stdin.
+    `-o` reports one match per place, so for `plain` text a word inside a longer one's match
+    (`results.html` in `change_list_results.html`) is credited with that match's files: else
+    which batch a word lands in, which turns on every other word asked about, would decide
+    what holds it. A whole word cannot sit inside another at a word boundary."""
+    words = set(words)  # read twice below, so a generator must not run dry
     def run(batch: list[str]) -> bytes:
         args, stdin = query(batch)
         return _git(root, "grep", "-I", "-o", "--null", *args, *_at(rev), *spec, ok=(0, 1), stdin=stdin)
     out: dict[str, set[str]] = {}
     with ThreadPoolExecutor(GREP_WORKERS) as pool:
         try:
-            for raw in pool.map(run, _batches(sorted(set(words)), most=ONLY_MATCHING_BATCH)):
-                for line in raw.decode("utf-8", "replace").splitlines():
+            for raw in pool.map(run, _batches(sorted(words), most=ONLY_MATCHING_BATCH)):
+                for line in lines(raw):
                     path, _, hit = line.partition("\0")
                     if rev not in (None, INDEX):
                         path = path.split(":", 1)[1] if ":" in path else path
@@ -600,13 +646,19 @@ def _only_matching(root: Path, words: Iterable[str],
             # on each grep before the error reaches the caller.
             pool.shutdown(wait=False, cancel_futures=True)
             raise
+    if plain:
+        wanted = words
+        for hit, files in list(out.items()):
+            for w in wanted:
+                if w != hit and w in hit:
+                    out.setdefault(w, set()).update(files)
     return out
 
 
 @lru_cache(maxsize=4096)
 def _holders(root: Path, word: str, rev: str, exclude: tuple[str, ...]) -> tuple[str, ...]:
     out = _git(root, "grep", "-I", "-l", "-w", "-F", "-e", word, rev, *_pathspec(exclude), ok=(0, 1))
-    return tuple(line.split(":", 1)[1] for line in out.decode("utf-8", "replace").splitlines() if ":" in line)
+    return tuple(line.split(":", 1)[1] for line in lines(out) if ":" in line)
 
 
 def holders(root: Path, word: str, rev: str, exclude: Iterable[str]) -> list[str]:

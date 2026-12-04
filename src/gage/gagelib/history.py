@@ -7,9 +7,9 @@ from __future__ import annotations
 import os
 import threading
 from collections.abc import Iterable
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
+from functools import lru_cache
 from pathlib import Path
 
 from . import repo
@@ -79,7 +79,7 @@ def _mark_vendored(root: Path, dated: dict[str, Change]) -> dict[str, Change]:
     for sha, words in by_sha.items():
         raw = repo._git(root, "show", "--format=", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", sha,
                    "--", *(f":(attr:{a})" for a in repo._NOT_OWN_ATTRS), ok=(0, 1))
-        added = {w for line in raw.decode("utf-8", "replace").splitlines()
+        added = {w for line in repo.lines(raw)
                  if line.startswith("+") and not line.startswith("+++") for w in repo.WORD.findall(line)}
         for w in words & added:
             out[w] = replace(out[w], vendored=True)
@@ -173,7 +173,14 @@ def path_changes(root: Path, rev: str | None = repo.WORKTREE) -> list[tuple[str,
     start = repo._history_start(root, rev)
     if start is None:
         return []
-    out = repo._git(root, "log", *start, "--format=%x01%H %cs", "--diff-filter=DR", "--name-status", "-M", "-z")
+    return list(_path_changes(root, repo.resolve_rev(root, start[0])))
+
+
+@lru_cache(maxsize=8)
+def _path_changes(root: Path, head: str) -> tuple[tuple[str, Change], ...]:
+    """`path_changes` up to the commit `head`, cached: the audit's path drift and the label
+    walk's catalog paths both read it, and a commit's history never changes."""
+    out = repo._git(root, "log", head, "--format=%x01%H %cs", "--diff-filter=DR", "--name-status", "-M", "-z")
     rows: list[tuple[str, Change]] = []
     sha = date = ""
     tokens = out.decode("utf-8", "replace").split("\0")
@@ -191,4 +198,4 @@ def path_changes(root: Path, rev: str | None = repo.WORKTREE) -> list[tuple[str,
             i += 3
         else:
             i += 1
-    return rows
+    return tuple(rows)

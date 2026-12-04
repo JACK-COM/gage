@@ -176,7 +176,7 @@ def cmd_selftest(_: argparse.Namespace) -> int:
     checks: list[
         tuple[str, AbstractSet[tuple[str, ...]], AbstractSet[tuple[str, ...]]]
     ] = [
-        ("drift", pairs(plain, lambda f: f.certain and f.kind != "stale-param"), fixture.EXPECTED_DRIFT),
+        ("drift", pairs(plain, lambda f: f.certain and f.kind not in ("stale-param", "removed-label")), fixture.EXPECTED_DRIFT),
         (
             "stale docstring parameter",
             pairs(plain, lambda f: f.kind == "stale-param"),
@@ -208,6 +208,8 @@ def cmd_selftest(_: argparse.Namespace) -> int:
             fixture.EXPECTED_AMBIGUOUS,
         ),
         ("removal note", pairs(plain, lambda f: f.noted), fixture.EXPECTED_NOTED),
+        ("UI label a catalog lost", pairs(plain, lambda f: f.kind == "removed-label"), fixture.EXPECTED_LABEL),
+        ("UI label in no catalog", pairs(plain, lambda f: f.kind == "unknown-label"), fixture.EXPECTED_LABEL_UNKNOWN),
         (
             "--noisy prose",
             pairs(loud, lambda f: f.mention.noisy),
@@ -215,12 +217,12 @@ def cmd_selftest(_: argparse.Namespace) -> int:
         ),
         (
             "--exclude i18n/**",
-            pairs(narrowed, lambda f: f.certain and f.kind != "stale-param"),
+            pairs(narrowed, lambda f: f.certain and f.kind not in ("stale-param", "removed-label")),
             {e for e in fixture.EXPECTED_DRIFT if not e[0].startswith("i18n/")},
         ),
         (
             "--history",
-            pairs(with_history, lambda f: f.certain and f.kind != "stale-param"),
+            pairs(with_history, lambda f: f.certain and f.kind not in ("stale-param", "removed-label")),
             fixture.EXPECTED_DRIFT | fixture.EXPECTED_HISTORY_DRIFT,
         ),
         (

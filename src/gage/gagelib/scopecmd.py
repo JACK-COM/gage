@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import attrfile, audit, picker, repo, report, scope
+from . import attrfile, audit, labels, picker, repo, report, scope
 from .cliutil import UsageError, confirm, repo_path, repo_paths
 from .wherecmd import judge_selection, where_terms
 from .repo import find_root
@@ -381,5 +381,33 @@ def cmd_scope(a: argparse.Namespace) -> int:
             print(
                 f"  {LABELS[k]:<12} {head}{f' ({n} docs)' if head.endswith('/') else ''}"
             )
+    _label_lines(root, tracked, [d for d in kinds.get("doc", [])])
     print("\n`gage scope PATH` shows the rule that decided each doc under PATH.")
     return 0
+
+
+def _label_lines(root: Path, tracked: list[str], docs: list[str]) -> None:
+    """The UI-label declarations: which files are catalogs and how which docs mark a label."""
+    cats = labels.catalogs(root, tracked, None)
+    marked, errors = labels.declared(root, docs, None)
+    if not cats.paths and not marked and not errors:
+        print("\nUI labels: none declared. To check the interface text docs cite against string catalogs,\n"
+              "mark the catalogs and say how docs mark a label, in .gitattributes:\n"
+              "  locale/en.po gage-catalog\n  docs/** gage-label=bold")
+        return
+    print(f"\nUI labels: {len(cats.paths)} catalog{'s' * (len(cats.paths) != 1)} (gage-catalog), "
+          f"{cats.count:,} strings")
+    for path in cats.paths[:10]:
+        print(f"  catalog      {path}")
+    if len(cats.paths) > 10:
+        print(f"  ... and {len(cats.paths) - 10} more")
+    by: dict[str, int] = {}
+    for names in marked.values():
+        key = ",".join(names)
+        by[key] = by.get(key, 0) + 1
+    for key, n in sorted(by.items()):
+        print(f"  gage-label={key}: {n} doc{'s' * (n != 1)}")
+    if marked and not cats.paths:
+        print("  No file is marked gage-catalog, so every label reads as in no catalog.")
+    for e in errors:
+        print(f"  Not read as labels: {e}")

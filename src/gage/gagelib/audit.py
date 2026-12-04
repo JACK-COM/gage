@@ -12,6 +12,7 @@ from typing import NamedTuple
 from . import mentions as mentions_mod
 from . import frontmatter, locketroles, params, repo, resolve, scope, sphinx, structure, where
 from . import history as history_mod
+from . import labels as labels_mod
 from . import suspects as suspects_mod
 from .mentions import Mention
 from .model import Change, Facts
@@ -41,6 +42,7 @@ class AuditResult:
     against_errors: list[str] = field(default_factory=list)      # front-matter values that name no repository
     structure: bool = True  # ast-grep read the code's structure: names only in comments are not live
     suspects: list[suspects_mod.Suspect] | None = None  # changed and cited, when asked for
+    labels: labels_mod.Summary = field(default_factory=labels_mod.Summary)  # UI labels read, when declared
 
 
 class Plan(NamedTuple):
@@ -377,15 +379,21 @@ def run(root: Path, sel: scope.Scope, noisy: bool = False,
     groups: dict[tuple[Path, ...], list[Mention]] = {}
     for m in found:
         groups.setdefault(own.get(m.doc, against), []).append(m)
-    findings: list[resolve.Finding] = list(stale)
+    read = lambda paths: {p: t for p in paths if (t := work_text(root, p)) is not None}  # noqa: E731
+    marked, label_findings, label_summary = labels_mod.check_labels(root, tracked, docs, read, repo.WORKTREE)
+    findings: list[resolve.Finding] = list(stale) + label_findings
     for target, part in groups.items():
         findings += _resolve(root, tracked, part, also, target)
+    # a code span a catalog holds is UI text, so it is no code name either way
+    findings = [f for f in findings if f.mention.kind not in ("name", "path")
+                or (f.mention.doc, f.mention.line, f.mention.text) not in label_summary.spans]
     flagged = {f.mention for f in findings}
     # Only mentions resolved against this repository: another one's names have no definition here.
     home = [m for m in found if m not in flagged and not own.get(m.doc, against)]
     suspected = suspects_mod.find(root, home) if suspects else None
-    return AuditResult(root, docs, found, findings, unreadable, skipped, left_out, scope.unread(tracked, sel),
-                       chosen, against, repo.history_reach(root), own, errors, structure.available(), suspected)
+    return AuditResult(root, docs, found + marked, findings, unreadable, skipped, left_out, scope.unread(tracked, sel),
+                       chosen, against, repo.history_reach(root), own, errors, structure.available(), suspected,
+                       label_summary)
 
 
 def _resolve(root: Path, tracked: list[str], found: list[Mention], also: tuple[str, ...],

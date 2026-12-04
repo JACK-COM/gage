@@ -1,4 +1,4 @@
-# GENERATED from panoply-lib/languages.py (dbf9adb) by sync.sh: edit the source and rerun sync.sh, never this copy.
+# GENERATED from panoply-lib/languages.py (a035e66) by sync.sh: edit the source and rerun sync.sh, never this copy.
 """languages: where each language ast-grep parses keeps its names, definitions and comments.
 
 One row per ast-grep language:
@@ -214,7 +214,9 @@ def scan(rules, paths, cwd=None, timeout=60):
     r = subprocess.run(["ast-grep", "scan", "--inline-rules", rules, "--json=stream", *map(str, paths)],
                        cwd=cwd, capture_output=True, text=True, timeout=timeout)
     refused = "Cannot parse rule" in r.stderr or r.returncode not in (0, 1)
-    return [json.loads(line) for line in r.stdout.splitlines() if line.strip()], refused
+    # newlines only: a comment's text may hold a form feed or U+2028, which JSON leaves raw
+    # and `str.splitlines` would split a match's line at
+    return [json.loads(line) for line in r.stdout.split("\n") if line.strip()], refused
 
 
 def _sample(tmp, lang, ext=None):
@@ -283,6 +285,13 @@ def _selftest():
     if set(SAMPLES) != set(LANGUAGES):
         bad.append(f"rows without a sample, or samples without a row: {sorted(set(SAMPLES) ^ set(LANGUAGES))}")
     with tempfile.TemporaryDirectory() as tmp:
+        odd = Path(tmp) / "odd.py"
+        odd.write_text("# a\u2028b\x0cc\nx = 1\n")
+        try:
+            if len(scan(comment_rules("python"), [odd])[0]) != 1:
+                bad.append("scan miscounts a comment holding a line separator")
+        except ValueError:
+            bad.append("scan splits ast-grep's JSON at a line separator inside a comment")
         for lang in LANGUAGES:
             if lang in SAMPLES:
                 bad += _check_row(lang, _sample(tmp, lang))

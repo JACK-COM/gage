@@ -6,3 +6,4 @@ dist/
 HISTORY-*.csv
 BACKLOG-*.md
 .DS_Store
+IMPL-*.md

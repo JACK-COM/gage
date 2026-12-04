@@ -70,6 +70,9 @@ DOCS = {
     "notes/draft.md": "Draft: `get_user` is fast.\n",
     "site/blog/howto.md": "How to: start from `src/legacy_upload.py`.\n",
     "examples/demo.md": "Demo: `get_user` and `connectAccount`.\n",
+    # UI labels, which docs/ui.md marks in bold as .gitattributes declares: `Export` left the
+    # catalog, `Save draft` stays, and `really` never was a catalog string.
+    "docs/ui.md": "Select **Files > Save draft**, then **Export**. This is **really** it.\n",
 }
 
 BEFORE = {
@@ -88,7 +91,10 @@ BEFORE = {
     "third_party/zlib/deflate.go": "zlib_level = 1\n",
     "gen/schema.go": "gen_field = 1\n",
     ".gitattributes": ("gen/** linguist-generated=true\nnotes/** gage-history\n"
-                       "site/blog/** -gage-history\nexamples/** gage-ignore\n"),
+                       "site/blog/** -gage-history\nexamples/** gage-ignore\n"
+                       "locale/*.po gage-catalog\ndocs/ui.md gage-label=bold\n"),
+    "locale/en.po": ('msgid "Menu|Files"\nmsgstr ""\n\nmsgid "Save draft"\nmsgstr ""\n\n'
+                     'msgid "Export"\nmsgstr ""\n'),
     # `zlib_window` leaves the own code but the vendored library still ships it, so it
     # stays live: presence counts bundled code even though history does not.
     "src/compress.py": "zlib_window = 15\n",
@@ -111,6 +117,7 @@ AFTER = {
     # docstring still names `uid`, a parameter it no longer takes.
     "src/users.py": 'def get_name(user):\n    """Load a name.\n\n    :param user: who\n    :param uid: an id\n    """\n'
                     "    return user\n",
+    "locale/en.po": 'msgid "Menu|Files"\nmsgstr ""\n\nmsgid "Save draft"\nmsgstr ""\n',
 }
 DELETED = ("src/legacy_upload.py", "reports/weekly.py", "third_party/zlib/deflate.go", "gen/schema.go",
            "src/compress.py", "tasks.toml", "deploy/chart/values.yaml")
@@ -154,6 +161,8 @@ EXPECTED_IN_TREE = {("README.md", "config/missing.yml")}
 EXPECTED_NOISY = {("docs/guide.md", "staleHelper")}
 # Read only with ast-grep, as every code comment is.
 EXPECTED_STALE = {("src/users.py", "uid")}
+EXPECTED_LABEL = {("docs/ui.md", "Export")}
+EXPECTED_LABEL_UNKNOWN = {("docs/ui.md", "really")}
 
 
 # A change staged on top of the fixture for `check`. It removes `backoff`, which the
@@ -179,6 +188,8 @@ STAGED = {
     # Renaming `user` leaves the docstring naming it, which blocks; `uid`, stale before the
     # change, stays quiet.
     "src/users.py": AFTER["src/users.py"].replace("(user)", "(person)").replace("return user", "return person"),
+    # The catalog loses `Save draft`, which docs/ui.md marks as a label: it blocks.
+    "locale/en.po": 'msgid "Menu|Files"\nmsgstr ""\n',
 }
 STAGED_BEFORE = {"src/jobs.py": "job_send = 1\n", "docs/jobs.md": "Jobs run through `job_send`.\n"}
 EXPECTED_CHECK = {
@@ -188,6 +199,7 @@ EXPECTED_CHECK = {
     ("docs/jobs.md", "job_send", "removed-maybe-built"),
     ("docs/upgrade.md", "RetryPolicy.backoff()", "removed-noted"),
     ("docs/tuning.md", "RetryPolicy.backoff()", "removed-edited"),
+    ("docs/ui.md", "Save draft", "label-gone"),
 }
 EXPECTED_CHECK_STALE = {("src/users.py", "user", "param-gone")}
 

@@ -201,7 +201,7 @@ def mentions_in(files: dict[str, str]) -> list[mentions_mod.Mention]:
     out: list[mentions_mod.Mention] = []
     for h in hits:
         first = h["range"]["start"]["line"] + 1
-        for i, line in enumerate(h["text"].splitlines()):
+        for i, line in enumerate(h["text"].split("\n")):
             if _EXAMPLE.match(line):
                 continue
             for m in mentions_mod.SPAN.finditer(line):
