@@ -7,3 +7,9 @@ pre-commit:
       run: python3 -m unittest discover -s tests -t . && python3 src/gage/gage.py selftest
     typecheck:
       run: UV_OFFLINE=1 uvx --quiet --from mypy==2.4.1 mypy || uvx --quiet --from mypy==2.4.1 mypy
+
+# The release notes are drafted from commit subjects, so each must be one they can read.
+commit-msg:
+  commands:
+    subject:
+      run: ../panoply-lib/release-notes.sh check-message {1}
