@@ -8,7 +8,8 @@ import os
 import sqlite3
 import sys
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor
 from collections.abc import Generator, Iterable, Iterator
 from contextlib import closing
 from dataclasses import replace
@@ -43,32 +44,49 @@ def removals(root: Path, words: Iterable[str], exclude: Iterable[str], rev: str 
 
     With `limit`, only the newest `limit` commits are read: a word never in the code would
     otherwise walk the whole history, which on a tree of hundreds of thousands of commits takes minutes."""
+    words = set(words)
+    _WHOLE.discard(root.resolve())
     start = repo._history_start(root, rev)
     if start is None or not words:
         return {}
     spec = repo._pathspec(exclude, own=True)
     # Listed bare: a pathspec makes `rev-list` diff every commit's tree, which the walk does
     # again (46 seconds of 81 for Zulip's full walk). A commit outside the code shows no diff.
-    cap = [] if limit is None else ["-n", str(limit)]
-    commits = repo._git(root, "rev-list", *cap, *start).decode().split()
     if (where := removalcache.directory()) is not None:
+        # A cache answers from all of history at a lookup's cost, so it takes no `limit`;
+        # one that fails falls back to the walk below, window and all.
         try:
-            return _mark_vendored(root, _cached(root, where, start, spec, commits, set(words)))
+            dated = _cached(root, where, start, spec, repo._git(root, "rev-list", *start).decode().split(), words)
+            _WHOLE.add(root.resolve())
+            return _mark_vendored(root, dated)
         except (sqlite3.Error, OSError) as e:
             print(f"gage: the removal cache in {where} could not be used ({e}); walking history instead",
                   file=sys.stderr)
+    cap = [] if limit is None else ["-n", str(limit)]
+    commits = repo._git(root, "rev-list", *cap, *start).decode().split()
     claimed: dict[str, tuple[int, Change]] = {}
     _walk_chunks(root, spec, commits, set(words), claimed)
     return _mark_vendored(root, {w: change for w, (_, change) in claimed.items()})
+
+
+# The roots whose removals the cache answered in this process, from all of history: a
+# caller's window did not apply to them.
+_WHOLE: set[Path] = set()
+
+
+def read_whole(root: Path) -> bool:
+    """Whether the cache answered `root`'s removals in this run, from all of history."""
+    return root.resolve() in _WHOLE
 
 
 def _cached(root: Path, where: Path, start: list[str], spec: list[str], commits: list[str],
             words: set[str]) -> dict[str, Change]:
     """`removals` answered from the cache, which first reads the commits it lacks. A shallow
     clone's boundary commits are read but never stored, since their diffs read as all added."""
-    walk = removalcache.key("\0".join(spec), repo.attributes_fingerprint(root), "\0".join(repo.DATA_FILES),
-                            "\0".join(repo.CODE_DATA_NAMES), repo.COMMENT_LINE.pattern, repo.WORD.pattern)
-    store = removalcache.Store(where / f"{repo.root_commit(root, start)}.sqlite", walk)
+    walk = removalcache.key("\0".join(spec), "\0".join(_LOG), repo.walk_fingerprint(root),
+                            "\0".join(repo.DATA_FILES), "\0".join(repo.CODE_DATA_NAMES), repo.COMMENT_LINE.pattern,
+                            repo.WORD.pattern)
+    store = removalcache.open_store(where / f"{repo.root_commit(root, start)}.sqlite", walk)
     try:
         boundary = repo.shallow_boundary(root)
         todo = [c for c in store.missing(commits) if c not in boundary]
@@ -76,9 +94,18 @@ def _cached(root: Path, where: Path, start: list[str], spec: list[str], commits:
             print(f"gage: reading {len(todo):,} commits into the removal cache in {where}; "
                   "later runs read only new commits", file=sys.stderr)
         chunks = [todo[i:i + CHUNK] for i in range(0, len(todo), CHUNK)]
-        with ThreadPoolExecutor(max(1, min(os.cpu_count() or 1, MAX_WALKERS))) as pool:
-            for chunk, removed in zip(chunks, pool.map(lambda c: list(record(root, spec, c)), chunks)):
-                store.add(chunk, removed)
+        workers = max(1, min(os.cpu_count() or 1, MAX_WALKERS))
+        with ThreadPoolExecutor(workers) as pool:
+            # at most two chunks a walker in flight, so a slow write never piles reads up in memory
+            running: deque[tuple[list[str], Future[list[tuple[str, str, set[str]]]]]] = deque()
+            for chunk in chunks:
+                running.append((chunk, pool.submit(lambda c: list(record(root, spec, c)), chunk)))
+                if len(running) >= 2 * workers:
+                    done, read = running.popleft()
+                    store.add(done, read.result())
+            while running:
+                done, read = running.popleft()
+                store.add(done, read.result())
         return store.removals(words, [c for c in commits if c not in boundary])
     finally:
         store.close()
@@ -179,12 +206,16 @@ def _walk(root: Path, revs: list[str], spec: list[str], stdin: str | None, words
     return seen
 
 
+# -M stays: without it a data file renamed and edited in one commit reads as deleted whole,
+# and a key its edit dropped would never date. Measured cost: about 1% of the walk on Tempo,
+# 15% at the head of CPython's history. The cache's key holds these, so a change here
+# starts a new walk there.
+_LOG = ("--format=%x00%H %cs", "-p", "-M", "-U0", "--no-color", "--no-textconv", "--no-ext-diff",
+        "--no-show-signature")
+
+
 def _log(root: Path, revs: list[str], spec: list[str], stdin: str | None = None) -> Generator[str, None, None]:
-    # -M stays: without it a data file renamed and edited in one commit reads as deleted
-    # whole, and a key its edit dropped would never date. Measured cost: about 1% of the walk
-    # on Tempo, 15% at the head of CPython's history.
-    return repo._stream(root, "log", *revs, "--format=%x00%H %cs", "-p", "-M", "-U0", "--no-color", "--no-textconv",
-                        "--no-ext-diff", "--no-show-signature", *spec, stdin=stdin)
+    return repo._stream(root, "log", *revs, *_LOG, *spec, stdin=stdin)
 
 
 def by_commit(lines: Iterable[str]) -> Iterator[tuple[str, str, set[str]]]:
@@ -277,7 +308,8 @@ def _parse_paths(out: bytes) -> list[tuple[str, Change]]:
 def _cached_paths(root: Path, where: Path, head: str) -> list[tuple[str, Change]]:
     """`path_changes` from the cache, which first reads the commits it lacks, in chunks. A
     shallow clone's boundary commits are read but never stored, as in `_cached`."""
-    store = removalcache.Store(where / f"{repo.root_commit(root, [head])}.sqlite", removalcache.key("paths"))
+    store = removalcache.open_store(where / f"{repo.root_commit(root, [head])}.sqlite",
+                                    removalcache.key("paths", "\0".join(_PATH_LOG), repo.walk_fingerprint(root)))
     try:
         boundary = repo.shallow_boundary(root)
         commits = [c for c in repo._git(root, "rev-list", head).decode().split() if c not in boundary]

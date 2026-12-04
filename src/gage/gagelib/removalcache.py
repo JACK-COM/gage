@@ -12,6 +12,7 @@ import hashlib
 import os
 import sqlite3
 import sys
+import time
 from array import array
 from collections.abc import Iterable, Iterator
 from pathlib import Path
@@ -20,8 +21,12 @@ from .model import Change
 
 ENV = "GAGE_CACHE"
 # What a stored row means. Bump it whenever `history.by_commit` reads a diff differently in
-# a way its key's constants do not show (a rule in code rather than in a pattern or list).
-VERSION = "1"
+# a way its key's parts do not show (a rule in code rather than in a pattern, list or flag).
+VERSION = "2"
+# A walk no run has used for this long is deleted when the file is opened: every edit to an
+# attributes file starts a new walk, and the old one would otherwise stay forever.
+STALE_SECONDS = 30 * 86_400
+_IN = 500  # parameters per IN (...) list, under SQLite's oldest limit of 999
 
 
 def directory() -> Path | None:
@@ -37,7 +42,19 @@ def directory() -> Path | None:
 
 def key(*parts: str) -> str:
     """One walk's identity: the store's version and whatever decides what a diff yields."""
-    return hashlib.sha256("\0".join((VERSION, sys.byteorder, *parts)).encode()).hexdigest()
+    return hashlib.sha256("\0".join((VERSION, sys.byteorder, str(array("I").itemsize), *parts)).encode()).hexdigest()
+
+
+def open_store(path: Path, walk: str) -> Store:
+    """The store at `path`, started again when the file is not a database Gage can read: it
+    holds only what a walk can read again."""
+    try:
+        return Store(path, walk)
+    except sqlite3.DatabaseError as e:
+        print(f"gage: the removal cache {path} was unreadable ({e}); starting it again", file=sys.stderr)
+        for p in (path, path.with_name(path.name + "-wal"), path.with_name(path.name + "-shm")):
+            p.unlink(missing_ok=True)
+        return Store(path, walk)
 
 
 class Store:
@@ -46,20 +63,31 @@ class Store:
     def __init__(self, path: Path, walk: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path, timeout=120)
-        self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.executescript("""
-            CREATE TABLE IF NOT EXISTS walks (id INTEGER PRIMARY KEY, key TEXT UNIQUE);
-            CREATE TABLE IF NOT EXISTS commits (id INTEGER PRIMARY KEY, sha TEXT UNIQUE, date TEXT);
-            CREATE TABLE IF NOT EXISTS walked (walk INTEGER, commit_id INTEGER, PRIMARY KEY (walk, commit_id))
-                WITHOUT ROWID;
-            CREATE TABLE IF NOT EXISTS removed (walk INTEGER, word TEXT, ids BLOB, PRIMARY KEY (walk, word))
-                WITHOUT ROWID;
-            CREATE TABLE IF NOT EXISTS paths (walk INTEGER, commit_id INTEGER, seq INTEGER, old TEXT, new TEXT,
-                PRIMARY KEY (walk, commit_id, seq)) WITHOUT ROWID;
-        """)
-        self.db.execute("INSERT OR IGNORE INTO walks (key) VALUES (?)", (walk,))
-        self.walk = self.db.execute("SELECT id FROM walks WHERE key = ?", (walk,)).fetchone()[0]
-        self.db.commit()
+        try:
+            self.db.execute("PRAGMA journal_mode=WAL")
+            self.db.executescript("""
+                CREATE TABLE IF NOT EXISTS walks (id INTEGER PRIMARY KEY, key TEXT UNIQUE, used REAL);
+                CREATE TABLE IF NOT EXISTS commits (id INTEGER PRIMARY KEY, sha TEXT UNIQUE, date TEXT);
+                CREATE TABLE IF NOT EXISTS walked (walk INTEGER, commit_id INTEGER, PRIMARY KEY (walk, commit_id))
+                    WITHOUT ROWID;
+                -- one row per word per chunk read: appended, never rewritten
+                CREATE TABLE IF NOT EXISTS removed (walk INTEGER, word TEXT, ids BLOB);
+                CREATE INDEX IF NOT EXISTS removed_word ON removed (walk, word);
+                CREATE TABLE IF NOT EXISTS paths (walk INTEGER, commit_id INTEGER, seq INTEGER, old TEXT, new TEXT,
+                    PRIMARY KEY (walk, commit_id, seq)) WITHOUT ROWID;
+            """)
+            now = time.time()
+            self.db.execute("INSERT INTO walks (key, used) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET used = ?",
+                            (walk, now, now))
+            self.walk = int(self.db.execute("SELECT id FROM walks WHERE key = ?", (walk,)).fetchone()[0])
+            for (old,) in self.db.execute("SELECT id FROM walks WHERE used < ?", (now - STALE_SECONDS,)).fetchall():
+                for table in ("walked", "removed", "paths"):
+                    self.db.execute(f"DELETE FROM {table} WHERE walk = ?", (old,))
+                self.db.execute("DELETE FROM walks WHERE id = ?", (old,))
+            self.db.commit()
+        except sqlite3.Error:
+            self.db.close()
+            raise
 
     def close(self) -> None:
         self.db.close()
@@ -70,39 +98,70 @@ class Store:
             "SELECT c.sha FROM walked w JOIN commits c ON c.id = w.commit_id WHERE w.walk = ?", (self.walk,))}
         return [c for c in commits if c not in done]
 
+    def _ids(self, dated: dict[str, str]) -> dict[str, int]:
+        """Each sha's commit id, adding the commits not yet held; a date fills a held blank."""
+        self.db.executemany("INSERT INTO commits (sha, date) VALUES (?, ?) ON CONFLICT (sha) DO UPDATE SET "
+                            "date = excluded.date WHERE excluded.date != ''", dated.items())
+        shas = list(dated)
+        out: dict[str, int] = {}
+        for i in range(0, len(shas), _IN):
+            part = shas[i:i + _IN]
+            out.update(self.db.execute(f"SELECT sha, id FROM commits WHERE sha IN ({','.join('?' * len(part))})",
+                                       part).fetchall())
+        return out
+
+    def _read(self, read: list[str], dated: dict[str, str]) -> dict[str, int]:
+        ids = self._ids({**{sha: "" for sha in read}, **dated})
+        self.db.executemany("INSERT INTO walked (walk, commit_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
+                            ((self.walk, ids[sha]) for sha in read))
+        return ids
+
     def add(self, read: list[str], removed: Iterable[tuple[str, str, set[str]]]) -> None:
         """Record one chunk: every commit of `read` as read, and what `removed` says each one's
         diff removed (a commit absent from it removed nothing). One transaction, so an
         interrupted build keeps every chunk it finished and redoes only the one it was in."""
-        pending: dict[str, array[int]] = {}
-        for sha, date, words in removed:
-            cid = self._commit(sha, date)
+        rows = list(removed)
+        ids = self._read(read, {sha: date for sha, date, _ in rows})
+        by_word: dict[str, array[int]] = {}
+        for sha, _, words in rows:
             for w in words:
-                pending.setdefault(w, array("I")).append(cid)
-        for word, ids in pending.items():
-            row = self.db.execute("SELECT ids FROM removed WHERE walk = ? AND word = ?", (self.walk, word)).fetchone()
-            have = array("I", row[0]) if row else array("I")
-            known = set(have)
-            have.extend(i for i in ids if i not in known)
-            self.db.execute("INSERT OR REPLACE INTO removed (walk, word, ids) VALUES (?, ?, ?)",
-                            (self.walk, word, have.tobytes()))
-        for sha in read:
-            self.db.execute("INSERT INTO walked (walk, commit_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
-                            (self.walk, self._commit(sha, "")))
+                by_word.setdefault(w, array("I")).append(ids[sha])
+        self.db.executemany("INSERT INTO removed (walk, word, ids) VALUES (?, ?, ?)",
+                            ((self.walk, w, a.tobytes()) for w, a in by_word.items()))
         self.db.commit()
 
     def add_paths(self, read: list[str], rows: list[tuple[str, str, str, str | None]]) -> None:
         """Record one chunk: every commit of `read` as read, and its deleted or renamed paths,
         (sha, date, old path, new path or None), in the order git printed them."""
+        ids = self._read(read, {sha: date for sha, date, _, _ in rows})
         seq: dict[int, int] = {}
-        for sha, date, old, new in rows:
-            cid = self._commit(sha, date)
+        out = []
+        for sha, _, old, new in rows:
+            cid = ids[sha]
             seq[cid] = seq.get(cid, -1) + 1
-            self.db.execute("INSERT OR REPLACE INTO paths VALUES (?, ?, ?, ?, ?)", (self.walk, cid, seq[cid], old, new))
-        for sha in read:
-            self.db.execute("INSERT INTO walked (walk, commit_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
-                            (self.walk, self._commit(sha, "")))
+            out.append((self.walk, cid, seq[cid], old, new))
+        self.db.executemany("INSERT OR REPLACE INTO paths VALUES (?, ?, ?, ?, ?)", out)
         self.db.commit()
+
+    def removals(self, words: Iterable[str], commits: list[str]) -> dict[str, Change]:
+        """For each of `words`, the first of `commits` (the run's walk order) whose diff
+        removed it; a word no commit removed is absent. Every commit must be read already."""
+        order = {sha: i for i, sha in enumerate(commits)}
+        listed = sorted(set(words))
+        out: dict[str, Change] = {}
+        for i in range(0, len(listed), _IN):
+            part = listed[i:i + _IN]
+            ids: dict[str, set[int]] = {}
+            for w, blob in self.db.execute(f"SELECT word, ids FROM removed WHERE walk = ? AND word IN "
+                                           f"({','.join('?' * len(part))})", (self.walk, *part)):
+                ids.setdefault(w, set()).update(array("I", blob))
+            shas = dict(self._shas({c for held in ids.values() for c in held}))
+            for w, held in ids.items():
+                hits = [shas[c] for c in held if c in shas and shas[c][0] in order]
+                if hits:
+                    sha, date = min(hits, key=lambda h: order[h[0]])
+                    out[w] = Change(sha, date)
+        return out
 
     def paths(self, commits: list[str]) -> list[tuple[str, str, str, str | None]]:
         """(sha, date, old path, new path or None) of every path change `commits` made, in
@@ -114,35 +173,10 @@ class Store:
             held.setdefault(sha, []).append((date, old, new))
         return [(sha, date, old, new) for sha in commits for date, old, new in held.get(sha, ())]
 
-    def _commit(self, sha: str, date: str) -> int:
-        self.db.execute("INSERT INTO commits (sha, date) VALUES (?, ?) ON CONFLICT (sha) DO UPDATE SET "
-                        "date = excluded.date WHERE excluded.date != ''", (sha, date))
-        return int(self.db.execute("SELECT id FROM commits WHERE sha = ?", (sha,)).fetchone()[0])
-
-    def removals(self, words: Iterable[str], commits: list[str]) -> dict[str, Change]:
-        """For each of `words`, the first of `commits` (the run's walk order) whose diff
-        removed it; a word no commit removed is absent. Every commit must be read already."""
-        order = {sha: i for i, sha in enumerate(commits)}
-        words = sorted(set(words))
-        out: dict[str, Change] = {}
-        for i in range(0, len(words), 500):
-            part = words[i:i + 500]
-            rows = self.db.execute(f"SELECT word, ids FROM removed WHERE walk = ? AND word IN "
-                                   f"({','.join('?' * len(part))})", (self.walk, *part)).fetchall()
-            ids = {w: array("I", blob) for w, blob in rows}
-            wanted = {i for a in ids.values() for i in a}
-            shas = dict(self._shas(wanted))
-            for w, a in ids.items():
-                hits = [shas[i] for i in a if i in shas and shas[i][0] in order]
-                if hits:
-                    sha, date = min(hits, key=lambda h: order[h[0]])
-                    out[w] = Change(sha, date)
-        return out
-
     def _shas(self, ids: set[int]) -> Iterator[tuple[int, tuple[str, str]]]:
         listed = sorted(ids)
-        for i in range(0, len(listed), 500):
-            part = listed[i:i + 500]
+        for i in range(0, len(listed), _IN):
+            part = listed[i:i + _IN]
             for cid, sha, date in self.db.execute(f"SELECT id, sha, date FROM commits WHERE id IN "
                                                   f"({','.join('?' * len(part))})", part):
                 yield cid, (sha, date)
