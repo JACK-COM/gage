@@ -119,6 +119,7 @@ class Store:
             now = time.time()
             self.db.execute("INSERT INTO walks (key, used) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET used = ?",
                             (walk, now, now))
+            self.key = walk
             self.walk = int(self.db.execute("SELECT id FROM walks WHERE key = ?", (walk,)).fetchone()[0])
             stale = _drop(self.db, now - STALE_SECONDS)
         except sqlite3.Error:
@@ -134,10 +135,11 @@ class Store:
     def _live(self, write: bool) -> Iterator[None]:
         """One transaction in which this walk still exists. `gage cache --prune` in another
         process may delete it, and rows written under its freed id, or a read finding none,
-        would date words wrongly; so this raises, and the run walks history instead."""
+        would date words wrongly; so this raises, and the run walks history instead. The key is
+        checked with the id because SQLite reuses a freed id for the next walk added."""
         self.db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         try:
-            if self.db.execute("SELECT 1 FROM walks WHERE id = ?", (self.walk,)).fetchone() is None:
+            if self.db.execute("SELECT 1 FROM walks WHERE id = ? AND key = ?", (self.walk, self.key)).fetchone() is None:
                 raise sqlite3.OperationalError("another run pruned this walk from the cache")
             yield
         except BaseException:

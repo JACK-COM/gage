@@ -165,6 +165,18 @@ class CacheTest(TempRepo):
         self.assertEqual(db.execute("SELECT count(*) FROM walked").fetchone(), (0,))   # nothing written orphaned
         db.close()
 
+    def test_a_pruned_walk_refuses_a_newer_walk_given_its_freed_id(self) -> None:
+        path = Path(self.cache.name) / "reuse.sqlite"
+        run = removalcache.Store(path, "a running walk")
+        removalcache.prune(path, time.time() + 1)
+        other = removalcache.Store(path, "a newer walk")   # SQLite hands out the freed id again
+        self.assertEqual(other.walk, run.walk)
+        with self.assertRaisesRegex(sqlite3.OperationalError, "pruned this walk"):
+            run.add(["c" * 40], [("c" * 40, "2026-01-01", {"word"})])
+        self.assertEqual(other.missing(["c" * 40]), ["c" * 40])   # nothing credited to the newer walk
+        run.close()
+        other.close()
+
     def test_a_failed_prune_keeps_the_fill_and_exits_0(self) -> None:
         with unittest.mock.patch.dict(os.environ, {"GAGE_CACHE": self.cache.name}), \
                 unittest.mock.patch.object(history, "prune", side_effect=sqlite3.OperationalError("locked")):
