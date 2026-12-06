@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -91,8 +92,14 @@ def _scan_all(rules_for: dict[str, str], files: dict[str, str]) -> tuple[list[di
                                          cwd=tmp, timeout=SCAN_SECONDS)
                     for h in got:
                         h["file"] = h["file"].removeprefix("./")
-                except (OSError, subprocess.TimeoutExpired):
-                    got, no = [], True  # ast-grep gone or stuck: nothing known, read by text
+                except (OSError, subprocess.TimeoutExpired) as e:
+                    # ast-grep gone or stuck: read by text, but its rules are not at fault, so
+                    # the report's refused note (which sends the user to fix them) stays out
+                    reason = f"no answer within {SCAN_SECONDS}s" if isinstance(e, subprocess.TimeoutExpired) else e
+                    print(f"gage: ast-grep failed on {lang} ({reason}), so Gage read that code as text "
+                          "and may have missed drift there", file=sys.stderr)
+                    refused.add(lang)
+                    break
                 if no:
                     refused.add(lang)
                     _refused.add(lang)
