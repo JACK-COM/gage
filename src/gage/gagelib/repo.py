@@ -638,10 +638,14 @@ def _grep_any(root: Path, words: list[str], whole_word: bool, rev: str | None,
     """Which of `words` `git grep -o` reports. git tries every `-F` pattern on every line
     in turn, so a thousand names over a large repository ran for most of an hour; one
     PCRE alternation runs in seconds."""
+    words = [w for w in words if w]   # an empty word matches every line under `-F`
+    if not words:
+        return set()
     if _has_pcre(root):
         args, stdin = ["-I", "-h", "-o", "-P", "-e", _alternation(words, whole_word)], None
     else:
-        args, stdin = ["-I", "-h", "-o", "-F", "-f", "-"] + (["-w"] if whole_word else []), "\n".join(words) + "\n"
+        fixed, stdin = _fixed(words)
+        args = ["-I", "-h", "-o", *fixed] + (["-w"] if whole_word else [])
     out = _git(root, "grep", *args, *_at(rev), *_pathspec(exclude, own=own), ok=(0, 1), stdin=stdin)
     return set(out.decode("utf-8", "replace").split("\n"))
 

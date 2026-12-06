@@ -69,13 +69,18 @@ def removals(root: Path, words: Iterable[str], exclude: Iterable[str], rev: str 
     return _mark_vendored(root, {w: change for w, (_, change) in claimed.items()})
 
 
-def prune(root: Path, where: Path, since: float, rev: str | None = repo.WORKTREE) -> int:
+def _cache_file(root: Path, where: Path, start: list[str]) -> Path:
+    """The one cache file every walk of this repository shares, named for its root commit."""
+    return where / f"{repo.root_commit(root, start)}.sqlite"
+
+
+def prune(root: Path, where: Path, since: float) -> int:
     """Drop every walk of this repository's cache unused since `since`. `since` must precede
     a `fill` in this process, whose walks it then keeps; any later `since` drops them too."""
-    start = repo._history_start(root, rev)
+    start = repo._history_start(root, repo.WORKTREE)
     if start is None:
         return 0
-    return removalcache.prune(where / f"{repo.root_commit(root, start)}.sqlite", since)
+    return removalcache.prune(_cache_file(root, where, start), since)
 
 
 def fill(root: Path, where: Path, exclude: Iterable[str], rev: str | None = repo.WORKTREE) -> int:
@@ -114,7 +119,7 @@ def _cached(root: Path, where: Path, start: list[str], spec: list[str], commits:
     walk = removalcache.key("\0".join(spec), "\0".join(_LOG), repo.walk_fingerprint(root),
                             "\0".join(repo.DATA_FILES), "\0".join(repo.CODE_DATA_NAMES), repo.COMMENT_LINE.pattern,
                             repo.WORD.pattern)
-    store = removalcache.open_store(where / f"{repo.root_commit(root, start)}.sqlite", walk)
+    store = removalcache.open_store(_cache_file(root, where, start), walk)
     try:
         boundary = repo.shallow_boundary(root)
         todo = [c for c in store.missing(commits) if c not in boundary]
@@ -336,7 +341,7 @@ def _parse_paths(out: bytes) -> list[tuple[str, Change]]:
 def _cached_paths(root: Path, where: Path, head: str) -> list[tuple[str, Change]]:
     """`path_changes` from the cache, which first reads the commits it lacks, in chunks. A
     shallow clone's boundary commits are read but never stored, as in `_cached`."""
-    store = removalcache.open_store(where / f"{repo.root_commit(root, [head])}.sqlite",
+    store = removalcache.open_store(_cache_file(root, where, [head]),
                                     removalcache.key("paths", "\0".join(_PATH_LOG), repo.walk_fingerprint(root)))
     try:
         boundary = repo.shallow_boundary(root)

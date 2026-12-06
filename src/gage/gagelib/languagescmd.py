@@ -77,13 +77,10 @@ def _add(raw: str, dry_run: bool) -> int:
         print(json.dumps({"languages": given}, indent=2))
         return 0
 
-    def change(data: dict[str, Any], found: list[str]) -> dict[str, Any] | None:
-        if settings.unreadable(found):
-            raise UsageError(f"{found[0]}; fix or remove it first, since writing over it would lose every "
-                             "piece's settings")
-        old = data.get("languages")
-        section: dict[str, Any] = old if isinstance(old, dict) else {}
-        return {**data, "languages": {**section, **given}}
+    def change(data: dict[str, Any], found: list[str]) -> dict[str, Any]:
+        _refuse_unreadable(found)
+        new: dict[str, Any] = settings.edit(data, "languages", given)
+        return new
 
     _write(change)
     for lang in given:
@@ -94,27 +91,27 @@ def _add(raw: str, dry_run: bool) -> int:
 
 def _remove(names: list[str]) -> int:
     names = list(dict.fromkeys(names))
-    missing: list[str] = []
 
-    def change(data: dict[str, Any], found: list[str]) -> dict[str, Any] | None:
-        if settings.unreadable(found):
-            raise UsageError(found[0])
+    def change(data: dict[str, Any], found: list[str]) -> dict[str, Any]:
+        _refuse_unreadable(found)
         old = data.get("languages")
-        section: dict[str, Any] = dict(old) if isinstance(old, dict) else {}
-        missing[:] = [n for n in names if n not in section]
-        if missing:
-            return None
-        for n in names:
-            del section[n]
-        new = {k: v for k, v in data.items() if k != "languages"}
-        return {**new, "languages": section} if section else new
+        missing = [n for n in names if not (isinstance(old, dict) and n in old)]
+        if missing:   # raised under the lock, so nothing is written
+            raise UsageError(f"not among your rows: {', '.join(missing)}; `gage languages` lists them")
+        new: dict[str, Any] = settings.edit(data, "languages", clear=names)
+        return new
 
     _write(change)
-    if missing:
-        raise UsageError(f"not among your rows: {', '.join(missing)}; `gage languages` lists them")
     back = [n for n in names if n in table.LANGUAGES]
     print(f"removed {', '.join(names)}" + (f"; the built-in row applies again for {', '.join(back)}" if back else ""))
     return 0
+
+
+def _refuse_unreadable(found: list[str]) -> None:
+    """settings.update backs up and replaces an unreadable file; a languages change refuses instead."""
+    if settings.unreadable(found):
+        raise UsageError(f"{found[0]}; fix or remove it first, since writing over it would lose every "
+                         "piece's settings")
 
 
 def _write(change: Any) -> None:
