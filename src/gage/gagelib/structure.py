@@ -34,6 +34,8 @@ CODE_GLOBS = tuple(f"**/*.{e}" for e in sorted(table.BY_EXT))
 # yet the report must still say which rows stopped working: a row a parser upgrade broke
 # otherwise degrades without a word. A run calls forget_refused() first.
 _refused: set[str] = set()
+# Every language whose scan failed (ast-grep gone or stuck) this run, so its note prints once.
+_failed: set[str] = set()
 
 
 def refused() -> frozenset[str]:
@@ -43,6 +45,7 @@ def refused() -> frozenset[str]:
 
 def forget_refused() -> None:
     _refused.clear()
+    _failed.clear()
 
 
 def available() -> bool:
@@ -96,8 +99,10 @@ def _scan_all(rules_for: dict[str, str], files: dict[str, str]) -> tuple[list[di
                     # ast-grep gone or stuck: read by text, but its rules are not at fault, so
                     # the report's refused note (which sends the user to fix them) stays out
                     reason = f"no answer within {SCAN_SECONDS}s" if isinstance(e, subprocess.TimeoutExpired) else e
-                    print(f"gage: ast-grep failed on {lang} ({reason}), so Gage read that code as text "
-                          "and may have missed drift there", file=sys.stderr)
+                    if lang not in _failed:
+                        _failed.add(lang)
+                        print(f"gage: ast-grep failed on {lang} ({reason}), so its structure is missing "
+                              "for that code and Gage may have missed drift there", file=sys.stderr)
                     refused.add(lang)
                     break
                 if no:

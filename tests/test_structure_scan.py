@@ -28,6 +28,20 @@ class ScanFailureTest(unittest.TestCase):
         self.assertEqual(structure.refused(), frozenset())
         self.assertIn("gage: ast-grep failed on python (no answer within 300s)", err)
 
+    def test_a_missing_binary_is_a_failure_too(self) -> None:
+        refused, err = self.scan_with(FileNotFoundError("ast-grep"))
+        self.assertEqual(refused, {"python"})
+        self.assertEqual(structure.refused(), frozenset())
+        self.assertIn("gage: ast-grep failed on python (ast-grep)", err)
+
+    def test_a_failure_is_noted_once_a_run(self) -> None:
+        structure.forget_refused()
+        err = io.StringIO()
+        with unittest.mock.patch.object(structure.table, "scan", side_effect=OSError("gone")), redirect_stderr(err):
+            structure._scan_all({"python": "rules"}, {"a.py": "x = 1\n"})
+            structure._scan_all({"python": "rules"}, {"b.py": "y = 2\n"})
+        self.assertEqual(err.getvalue().count("ast-grep failed on python"), 1)
+
     def test_a_refusal_is_still_reported(self) -> None:
         refused, err = self.scan_with(lambda *a, **k: ([], True))
         self.assertEqual(refused, {"python"})

@@ -2184,5 +2184,15 @@ class RefusedRuleTest(TempRepo):
             self.assertEqual(structure.code_held(self.root, {"old_fn"}, "HEAD", ()), {"old_fn"})
 
 
+class GrepAnyTest(TempRepo):
+    """An empty word under `-F` matches every line, so it must never reach git."""
+
+    def test_empty_words_match_nothing_on_either_path(self) -> None:
+        self.commit({"a.txt": "abc\nother line\n"})
+        for pcre in (True, False):
+            with self.subTest(pcre=pcre), unittest.mock.patch.object(repo, "_has_pcre", return_value=pcre):
+                self.assertEqual(repo._grep_any(self.root, [""], False, None, [], own=False), set())
+                self.assertEqual(repo._grep_any(self.root, ["", "abc"], False, None, [], own=False) - {""}, {"abc"})
+
 if __name__ == "__main__":
     unittest.main()

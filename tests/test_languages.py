@@ -78,9 +78,11 @@ class LanguagesTest(unittest.TestCase):
     def test_remove_names_only_your_rows(self) -> None:
         self.config.write_text(json.dumps({"languages": {"zig": {"ext": ["zig"], "name": {"value": ["identifier"]}}},
                                            "embed": {"model": "m"}}))
-        run = self.gage("languages", "remove", "python")
+        before = self.config.read_bytes()
+        run = self.gage("languages", "remove", "zig", "python")
         self.assertEqual(run.returncode, 2)
         self.assertIn("not among your rows: python", run.stderr)
+        self.assertEqual(self.config.read_bytes(), before, "a refused remove wrote the file")
         self.assertEqual(self.gage("languages", "remove", "zig").returncode, 0)
         self.assertEqual(json.loads(self.config.read_text()), {"embed": {"model": "m"}},
                          "remove touched another setting or left an empty section")
