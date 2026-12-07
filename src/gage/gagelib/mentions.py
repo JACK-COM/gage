@@ -190,7 +190,7 @@ def _noted(line: str, in_note: bool = False) -> list[tuple[int, int]]:
     return out
 
 
-def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
+def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:  # noqa: C901
     """Mentions in a markdown document, skipping fenced code blocks: a fence holds
     examples, and an example may name a thing that only exists in the example. Fences
     follow CommonMark: the closer uses the opener's character, is at least as long, and

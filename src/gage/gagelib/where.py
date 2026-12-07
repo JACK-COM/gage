@@ -112,7 +112,7 @@ def narrow(docs: list[str], read: Callable[[str], str | None], t: Terms) -> Sele
         if False in got:
             continue
         if None in got:
-            odd = [k for (k, _), g in zip(t, got) if g is None]
+            odd = [k for (k, _), g in zip(t, got, strict=True) if g is None]
             doubt.append((doc, f"{', '.join(odd)} has a value Gage cannot compare "
                                "(a nested map, a multi-line or flow-map value, an anchor, or a repeated key)"))
             continue

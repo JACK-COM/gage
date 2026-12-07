@@ -108,7 +108,7 @@ def _noted(prose: str) -> list[tuple[int, int]]:
     return out
 
 
-def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
+def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:  # noqa: C901
     out: list[Mention] = []
     # Only `\n` ends a line, as in the Markdown reader, so line numbers match git's.
     lines = [ln.removesuffix("\r").expandtabs(8) for ln in text.split("\n")]

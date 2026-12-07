@@ -19,7 +19,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "gage"))
 
 from gagelib import check as check_mod  # noqa: E402
-from gagelib import attrfile, cli, cliutil, fixture, history, locketroles, repo, resolve, scope, scopecmd, structure, suspects  # noqa: E402
+from gagelib import attrfile, cli, cliutil, fixture, history, locketroles, repo, resolve, scope, scopecmd, structure  # noqa: E402
 
 
 def git(root: Path, *args: str) -> None:

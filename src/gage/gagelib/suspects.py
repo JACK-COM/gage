@@ -95,7 +95,7 @@ def find(root: Path, live: list[Mention]) -> list[Suspect]:
         jobs.setdefault(m.doc, set()).add((m.line, m.line))
         jobs.setdefault(defs[m].path, set()).add((defs[m].start, defs[m].end))
     with ThreadPoolExecutor(WORKERS) as pool:
-        times = dict(zip(jobs, pool.map(lambda p: _blame(root, p, jobs[p]), jobs)))
+        times = dict(zip(jobs, pool.map(lambda p: _blame(root, p, jobs[p]), jobs), strict=True))
     out = []
     for m in cited:
         d = defs[m]

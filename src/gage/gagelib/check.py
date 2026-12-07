@@ -243,7 +243,7 @@ def quoted_paths(lines: Iterable[str]) -> set[str]:
     return out
 
 
-def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...] = (),
+def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...] = (),  # noqa: C901
         comments: bool = True, full_history: bool = False) -> CheckResult:
     """The flags a change from `base` to `head` raises. Names and paths in the nested
     repositories `also` resolve against their working trees and date by their history;

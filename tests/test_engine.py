@@ -209,7 +209,7 @@ class PlaceTest(unittest.TestCase):
             ("src/a.py", None): "not-doc",
         }
         for (path, a), kind in cases.items():
-            attrs = dict(zip(scope.ATTRIBUTES, a)) if a else None
+            attrs = dict(zip(scope.ATTRIBUTES, a, strict=True)) if a else None
             with self.subTest(path=path, attrs=a):
                 self.assertEqual(scope.place(path, attrs).kind, kind)
 
