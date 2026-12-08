@@ -192,7 +192,7 @@ def _walk_chunks(root: Path, spec: list[str], commits: list[str], words: set[str
                     return
                 _walk(root, ["--no-walk=unsorted", "--stdin"], spec, "\n".join(chunks[k]) + "\n",
                       todo, k, claimed, lock, stop)
-        except BaseException as e:  # re-raised below, on the caller's thread
+        except BaseException as e:  # noqa: BLE001  re-raised below, on the caller's thread
             errors.append(e)
             stop.set()
 
