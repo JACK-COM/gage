@@ -190,7 +190,7 @@ def _noted(line: str, in_note: bool = False) -> list[tuple[int, int]]:
     return out
 
 
-def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:  # noqa: C901
+def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:
     """Mentions in a markdown document, skipping fenced code blocks: a fence holds
     examples, and an example may name a thing that only exists in the example. Fences
     follow CommonMark: the closer uses the opener's character, is at least as long, and
@@ -200,125 +200,156 @@ def extract(doc: str, text: str, noisy: bool = False) -> list[Mention]:  # noqa:
     if scope.is_rst(doc):
         from . import rst  # rst builds on this module's classify, so it imports here
         return rst.extract(doc, text, noisy)
-    out: list[Mention] = []
-    fence: tuple[str, int] | None = None
-    local: set[str] = set()  # names the doc's own examples define
-    section: int | None = None  # the level of the removal heading whose section this is
-    # A removal note can wrap ("removes the\n`foo` option"), so notes are read a paragraph at
-    # a time: its lines joined, with a list item or heading starting a new one. A name noted in
-    # the first paragraph under a heading stays noted where its section repeats it.
-    para: list[str] = []
-    marks: list[tuple[int, int, int]] = []  # (index in `out`, line in `para`, column)
-    para_note = False
-    repeated: set[str] = set()   # names noted in this heading's first paragraph
-    first = False                # the next paragraph is the first under a heading
-    # Open list items as (indent, is a lead-in note). An item whose last clause is a removal
-    # note ("These are no longer supported.") makes every item nested under it one, as a
-    # removal heading does its section; "Removed `x`. Also:" passes nothing down.
-    items: list[tuple[int, bool]] = []
-    para_item: int | None = None  # the indent of the item this paragraph opens, if it does
-    # A block (lines up to a blank line, heading or fence) noting a name's removal notes it on
-    # every line: a version-history block names a flag, then says "Feature flag `x` removed".
-    block: list[tuple[int, str]] = []
-    block_noted: set[str] = set()
+    scan = _MarkdownScan(doc, noisy)
+    for n, line in enumerate(text.split("\n"), 1):
+        scan.feed(n, line)
+    scan.flush()
+    scan.end_block()
+    return doc_local(scan.out, scan.local)
 
-    def end_block() -> None:
-        for i, key in block:
-            if key in block_noted and not out[i].noted:
+
+class _MarkdownScan:
+    """The state `extract` carries from line to line of a markdown document.
+
+    A removal note can wrap ("removes the\n`foo` option"), so notes are read a paragraph at
+    a time: its lines joined, with a list item or heading starting a new one. A name noted in
+    the first paragraph under a heading stays noted where its section repeats it.
+
+    Open list items are (indent, is a lead-in note). An item whose last clause is a removal
+    note ("These are no longer supported.") makes every item nested under it one, as a
+    removal heading does its section; "Removed `x`. Also:" passes nothing down.
+
+    A block (lines up to a blank line, heading or fence) noting a name's removal notes it on
+    every line: a version-history block names a flag, then says "Feature flag `x` removed"."""
+
+    def __init__(self, doc: str, noisy: bool) -> None:
+        self.doc, self.noisy = doc, noisy
+        self.out: list[Mention] = []
+        self.fence: tuple[str, int] | None = None
+        self.local: set[str] = set()     # names the doc's own examples define
+        self.section: int | None = None  # the level of the removal heading whose section this is
+        self.para: list[str] = []
+        self.marks: list[tuple[int, int, int]] = []  # (index in `out`, line in `para`, column)
+        self.para_note = False
+        self.repeated: set[str] = set()  # names noted in this heading's first paragraph
+        self.first = False               # the next paragraph is the first under a heading
+        self.items: list[tuple[int, bool]] = []  # open list items as (indent, is a lead-in note)
+        self.para_item: int | None = None  # the indent of the item this paragraph opens, if it does
+        self.block: list[tuple[int, str]] = []  # (index in `out`, name) for the open block
+        self.block_noted: set[str] = set()
+
+    def end_block(self) -> None:
+        out = self.out
+        for i, key in self.block:
+            if key in self.block_noted and not out[i].noted:
                 out[i] = replace(out[i], noted=True)
-        block.clear()
-        block_noted.clear()
+        self.block.clear()
+        self.block_noted.clear()
 
-    def flush() -> None:
-        nonlocal para_note, first, para_item
+    def flush(self) -> None:
+        para, out = self.para, self.out
         if not para:
             return
         joined = "\n".join(para)
-        if para_item is not None:
+        if self.para_item is not None:
             prose = _prose(joined)
             clauses = [c for c in CLAUSE.finditer(prose) if c.group(0).strip()]
             lead = bool(clauses) and bool(REMOVAL.search(prose, clauses[-1].start(), clauses[-1].end()))
-            items.append((para_item, lead or para_note))
-            para_item = None
-        ranges = _noted(joined, para_note) if para_note or REMOVAL.search(_prose(joined)) else []
+            self.items.append((self.para_item, lead or self.para_note))
+            self.para_item = None
+        ranges = _noted(joined, self.para_note) if self.para_note or REMOVAL.search(_prose(joined)) else []
         starts = [0]
         for line in para[:-1]:
             starts.append(starts[-1] + len(line) + 1)
         noted_here = set()
         cited = issue_numbers(joined)
-        for i, li, col in marks:
+        for i, li, col in self.marks:
             at = starts[li] + col
             key = out[i].text.removesuffix("()")   # `x` and `x()` are one name
-            noted = any(a <= at < b for a, b in ranges) or key in repeated
+            noted = any(a <= at < b for a, b in ranges) or key in self.repeated
             out[i] = replace(out[i], issues=cited or out[i].issues, noted=noted or out[i].noted)
-            block.append((i, key))
+            self.block.append((i, key))
             if noted:
                 noted_here.add(key)
-                block_noted.add(key)
-        if first:
-            repeated.update(noted_here)
-            first = False
+                self.block_noted.add(key)
+        if self.first:
+            self.repeated.update(noted_here)
+            self.first = False
         para.clear()
-        marks.clear()
+        self.marks.clear()
 
-    for n, line in enumerate(text.split("\n"), 1):
+    def _fence(self, line: str) -> bool:
+        """Whether `line` opens, closes or sits inside a fence, and so is not prose; opening
+        a fence flushes the open paragraph and block."""
         m = FENCE.match(line)
         if m:
             marker, info = m.group(1), m.group(2)
-            if fence is None:
+            if self.fence is None:
                 if not (marker[0] == "`" and "`" in info):
-                    flush()
-                    end_block()
-                    fence = (marker[0], len(marker))
-                    continue
-            elif marker[0] == fence[0] and len(marker) >= fence[1] and not info.strip():
-                fence = None
-                continue
-        if fence:
-            local |= defined(line)
-            continue
-        heading = HEADING.match(line)
-        if heading or not line.strip() or ITEM.match(line):
-            flush()
+                    self.flush()
+                    self.end_block()
+                    self.fence = (marker[0], len(marker))
+                    return True
+            elif marker[0] == self.fence[0] and len(marker) >= self.fence[1] and not info.strip():
+                self.fence = None
+                return True
+        if self.fence:
+            self.local |= defined(line)
+            return True
+        return False
+
+    def _structure(self, line: str, heading: re.Match[str] | None, item: re.Match[str] | None,
+                   indent: int) -> None:
+        """Close the paragraph, block, list items and removal section that `line` ends."""
+        if heading or not line.strip() or item:
+            self.flush()
         if heading or not line.strip():
-            end_block()
-        item = ITEM.match(line)
-        indent = len(line) - len(line.lstrip())
+            self.end_block()
         if heading:
-            items.clear()
+            self.items.clear()
         elif item:
-            while items and items[-1][0] >= indent:
-                items.pop()
-        elif line.strip() and not para and indent == 0:
-            items.clear()  # a paragraph at the margin ends the list
+            while self.items and self.items[-1][0] >= indent:
+                self.items.pop()
+        elif line.strip() and not self.para and indent == 0:
+            self.items.clear()  # a paragraph at the margin ends the list
         if heading:
             level = len(heading.group(1))
-            if section is not None and level <= section:
-                section = None
-            if section is None and REMOVAL.search(_prose(line)):
-                section = level
-            repeated.clear()
-        if line.strip():
-            if not para:
-                para_note = (section is not None and not heading) or bool(item and any(n for _, n in items))
-                para_item = indent if item else None
-            para.append(line)
+            if self.section is not None and level <= self.section:
+                self.section = None
+            if self.section is None and REMOVAL.search(_prose(line)):
+                self.section = level
+            self.repeated.clear()
+
+    def _mentions(self, n: int, line: str) -> None:
+        out = self.out
         autodoc = AUTODOC.match(line)
         if autodoc and classify(autodoc.group(1)):
-            out.append(Mention(doc, n, autodoc.group(1), "name"))
+            out.append(Mention(self.doc, n, autodoc.group(1), "name"))
         for span in SPAN.finditer(line):
             kind = classify(span.group(2))
             if kind:
-                marks.append((len(out), len(para) - 1, span.start()))
-                out.append(Mention(doc, n, LINE_SUFFIX.sub("", span.group(2).strip()), kind))
-        if noisy:
+                self.marks.append((len(out), len(self.para) - 1, span.start()))
+                out.append(Mention(self.doc, n, LINE_SUFFIX.sub("", span.group(2).strip()), kind))
+        if self.noisy:
             prose = SPAN.sub(" ", LINKS.sub(" ", line))
             for tok in NOISY.finditer(prose):
                 if code_shaped(tok.group(0)) and not PRODUCT_WORD.fullmatch(tok.group(0).removesuffix("()")):
-                    out.append(Mention(doc, n, tok.group(0), "name", noisy=True))
+                    out.append(Mention(self.doc, n, tok.group(0), "name", noisy=True))
+
+    def feed(self, n: int, line: str) -> None:
+        if self._fence(line):
+            return
+        heading = HEADING.match(line)
+        item = ITEM.match(line)
+        indent = len(line) - len(line.lstrip())
+        self._structure(line, heading, item, indent)
+        if line.strip():
+            if not self.para:
+                self.para_note = (self.section is not None and not heading) or \
+                    bool(item and any(note for _, note in self.items))
+                self.para_item = indent if item else None
+            self.para.append(line)
+        self._mentions(n, line)
         if heading:
-            flush()
-            first = True
-    flush()
-    end_block()
-    return doc_local(out, local)
+            self.flush()
+            self.first = True
