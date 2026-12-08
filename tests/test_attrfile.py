@@ -8,8 +8,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "gage"))
 
-from gagelib import attrfile, picker  # noqa: E402
-from gagelib.attrfile import Entry  # noqa: E402
+from gagelib import attrfile, picker
+from gagelib.attrfile import Entry
 
 
 class AttrFileTest(unittest.TestCase):
@@ -224,7 +224,7 @@ class PickerTest(unittest.TestCase):
     def test_returning_to_the_built_in_choice_drops_the_line(self) -> None:
         existing = [Entry("docs/blog/**", "read"), Entry("**/gen/**", "ignore")]
         from gagelib import scope
-        in_force = lambda p: "doc" if p.startswith("docs/blog/") else scope.place(p).kind  # noqa: E731
+        in_force = lambda p: "doc" if p.startswith("docs/blog/") else scope.place(p).kind
         rows = picker.build_rows(self.DOCS, in_force, existing)
         by = {r.path: r for r in rows}
         self.assertEqual(by["**/gen/**"].builtin, None)  # a glob already written stays on the list
@@ -233,7 +233,7 @@ class PickerTest(unittest.TestCase):
 
     def test_returning_to_the_built_in_choice_over_an_outside_rule_writes_a_line(self) -> None:
         from gagelib import scope
-        in_force = lambda p: "doc" if p.startswith("docs/blog/") else scope.place(p).kind  # noqa: E731
+        in_force = lambda p: "doc" if p.startswith("docs/blog/") else scope.place(p).kind
         rows = picker.build_rows(self.DOCS, in_force, [])  # a hand-written line reads the blog
         by = {r.path: r for r in rows}
         by["docs/blog/"].choice = "history"

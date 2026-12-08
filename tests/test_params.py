@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "gage"))
 
-from gagelib import params  # noqa: E402
+from gagelib import params
 
 HAS_AST_GREP = shutil.which("ast-grep") is not None
 

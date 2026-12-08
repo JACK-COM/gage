@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "gage"))
 
-from gagelib import scope, sphinx  # noqa: E402
+from gagelib import scope, sphinx
 
 
 class SuffixesTest(unittest.TestCase):

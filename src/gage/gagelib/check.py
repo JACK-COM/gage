@@ -243,7 +243,33 @@ def quoted_paths(lines: Iterable[str]) -> set[str]:
     return out
 
 
-def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...] = (),  # noqa: C901
+def _undated(flags: list[Flag], root: Path, head: str, subs: tuple[audit.Nested, ...],
+             limit: int | None) -> tuple[list[Flag], int | None, int | None]:
+    """Relabel an added-unknown flag the history could not date: a shallow clone's boundary
+    or the history window may hide the removal. Returns the flags, the shallow boundary and the cut."""
+    cut = None
+    # A shallow clone shows no removal before its boundary, so an undated name may have left the
+    # code earlier: never "never in this repository", and no window or --full-history reaches it.
+    shallow = None
+    if any(fl.reason == "added-unknown" and fl.finding.kind in WINDOWED for fl in flags):
+        reaches = [r for r in (repo.history_reach(root, head), *(repo.history_reach(n.root) for n in subs))
+                   if r is not None]
+        if reaches:
+            shallow = min(reaches)
+            flags = [replace(fl, reason="added-shallow") if fl.reason == "added-unknown" and fl.finding.kind in WINDOWED
+                     else fl for fl in flags]
+    # A repository the cache answered read all of history, so the window never cut it.
+    if limit is not None and any(fl.reason == "added-unknown" and fl.finding.kind in WINDOWED for fl in flags) and (
+            (not history.read_whole(root) and history.longer_than(root, limit, head))
+            or any(not history.read_whole(n.root) and history.longer_than(n.root, limit) for n in subs)):
+        cut = limit
+        # Undated only because the walk stopped at the window: never "never in this repository"
+        flags = [replace(fl, reason="added-unwindowed") if fl.reason == "added-unknown" and fl.finding.kind in WINDOWED
+                 else fl for fl in flags]
+    return flags, shallow, cut
+
+
+def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...] = (),
         comments: bool = True, full_history: bool = False) -> CheckResult:
     """The flags a change from `base` to `head` raises. Names and paths in the nested
     repositories `also` resolve against their working trees and date by their history;
@@ -273,7 +299,9 @@ def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...
         if doc in texts:
             found.extend(mentions_mod.extract(doc, texts[doc]))
     added = repo.added_lines(root, base, head, scope.DOC_GLOBS)
-    if comments and structure.available():
+    code_texts: dict[str, str] = {}
+    read_code = comments and structure.available()
+    if read_code:
         # A code comment is a doc the code carries: its backticked names resolve like a doc's.
         code = [p for p in structure.own_code(root, head) if (sel.is_whole_repo() or scope.under(p, sel.paths))
                 and (exposed is None or p in exposed)]
@@ -317,32 +345,14 @@ def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...
             flags.append(Flag(f, "cites-drift"))
         elif on_added and f.kind in ("unknown-name", "unknown-own", "unknown-in-tree", "unknown-path"):
             flags.append(Flag(f, "added-unknown"))
-    if comments and structure.available():
+    if read_code:
         flags += _params_gone(root, base, code_texts, added)
     _, label_flags, label_summary = labels.in_change(root, base, head, docs, lambda ps: repo.read_many(root, ps, head),
                                                      added, limit)
     flags = [fl for fl in flags if (fl.finding.mention.doc, fl.finding.mention.line, fl.finding.mention.text)
              not in label_summary.spans or fl.finding.mention.kind not in ("name", "path")]
     flags += [Flag(f, reason) for f, reason in label_flags]
-    cut = None
-    # A shallow clone shows no removal before its boundary, so an undated name may have left the
-    # code earlier: never "never in this repository", and no window or --full-history reaches it.
-    shallow = None
-    if any(fl.reason == "added-unknown" and fl.finding.kind in WINDOWED for fl in flags):
-        reaches = [r for r in (repo.history_reach(root, head), *(repo.history_reach(n.root) for n in subs))
-                   if r is not None]
-        if reaches:
-            shallow = min(reaches)
-            flags = [replace(fl, reason="added-shallow") if fl.reason == "added-unknown" and fl.finding.kind in WINDOWED
-                     else fl for fl in flags]
-    # A repository the cache answered read all of history, so the window never cut it.
-    if limit is not None and any(fl.reason == "added-unknown" and fl.finding.kind in WINDOWED for fl in flags) and (
-            (not history.read_whole(root) and history.longer_than(root, limit, head))
-            or any(not history.read_whole(n.root) and history.longer_than(n.root, limit) for n in subs)):
-        cut = limit
-        # Undated only because the walk stopped at the window: never "never in this repository"
-        flags = [replace(fl, reason="added-unwindowed") if fl.reason == "added-unknown" and fl.finding.kind in WINDOWED
-                 else fl for fl in flags]
+    flags, shallow, cut = _undated(flags, root, head, subs, limit)
     return CheckResult(root, base, head, docs, flags, left_out, scope.unread(tracked, sel), chosen, emptied,
                        structure=structure.available(), narrowed=narrowed, history_cut=cut, shallow=shallow,
                        considered=considered, labels=label_summary, refused=tuple(sorted(structure.refused())))

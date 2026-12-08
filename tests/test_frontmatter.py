@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "gage"))
 
-from gagelib import frontmatter as fm  # noqa: E402
+from gagelib import frontmatter as fm
 
 CATEGORY = frozenset({"helpers"})
 

@@ -15,8 +15,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "gage"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from gagelib import audit, cli, history, removalcache, repo  # noqa: E402
-from test_repo_cli import TempRepo, git, git_out  # noqa: E402
+from gagelib import audit, cli, history, removalcache, repo
+from test_repo_cli import TempRepo, git, git_out
 
 
 class CacheTest(TempRepo):

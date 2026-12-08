@@ -11,8 +11,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "gage"))
 
-from gagelib import audit, fixture, mentions, resolve, scope, structure  # noqa: E402
-from gagelib.model import Change, Facts  # noqa: E402
+from gagelib import audit, fixture, mentions, resolve, scope, structure
+from gagelib.model import Change, Facts
 
 
 class ClassifyTest(unittest.TestCase):
@@ -280,7 +280,7 @@ class ScopeTest(unittest.TestCase):
 
 class ResolveTest(unittest.TestCase):
     def test_classes(self) -> None:
-        m = lambda t, k="name": mentions.Mention("docs/a.md", 1, t, k)  # noqa: E731
+        m = lambda t, k="name": mentions.Mention("docs/a.md", 1, t, k)
         ch = Change("abc1234567", "2026-01-02")
         facts = Facts(
             tracked=["src/a.py"], present={"live_name"}, in_code={"app.json"},
@@ -300,7 +300,7 @@ class ResolveTest(unittest.TestCase):
         self.assertEqual({f.mention.text for f in found if f.certain}, {"gone_name", "src/old.py", "old_dir/"})
 
     def test_bare_names_are_placed_at_the_root_or_beside_the_doc(self) -> None:
-        m = lambda t: mentions.Mention("docs/a.md", 1, t, "path")  # noqa: E731
+        m = lambda t: mentions.Mention("docs/a.md", 1, t, "path")
         ch = Change("abc1234567", "2026-01-02")
         facts = Facts(tracked=["src/a.py"], present=set(), in_code=set(), removed={},
                       path_history=[("deploy/chart/values.yaml", ch), ("docs/notes.toml", ch),
@@ -341,7 +341,7 @@ class AuditFixtureTest(unittest.TestCase):
     def test_every_finding_class(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             r = audit.run(fixture.build(Path(d)), scope.Scope(), noisy=True)
-        pick = lambda keep: {(f.mention.doc, f.mention.text) for f in r.findings if keep(f)}  # noqa: E731
+        pick = lambda keep: {(f.mention.doc, f.mention.text) for f in r.findings if keep(f)}
         self.assertEqual(pick(lambda f: f.certain and f.kind not in ("stale-param", "removed-label")),
                          fixture.EXPECTED_DRIFT)
         self.assertEqual(pick(lambda f: f.kind == "removed-label"), fixture.EXPECTED_LABEL)

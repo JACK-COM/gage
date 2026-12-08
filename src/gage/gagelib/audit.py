@@ -381,7 +381,7 @@ def run(root: Path, sel: scope.Scope, noisy: bool = False,
     groups: dict[tuple[Path, ...], list[Mention]] = {}
     for m in found:
         groups.setdefault(own.get(m.doc, against), []).append(m)
-    read = lambda paths: {p: t for p in paths if (t := work_text(root, p)) is not None}  # noqa: E731
+    read = lambda paths: {p: t for p in paths if (t := work_text(root, p)) is not None}
     marked, label_findings, label_summary = labels_mod.check_labels(root, tracked, docs, read, repo.WORKTREE)
     findings: list[resolve.Finding] = list(stale) + label_findings
     for target, part in groups.items():

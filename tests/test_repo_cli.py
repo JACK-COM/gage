@@ -18,8 +18,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "gage"))
 
-from gagelib import check as check_mod  # noqa: E402
-from gagelib import attrfile, cli, cliutil, fixture, history, locketroles, repo, resolve, scope, scopecmd, structure  # noqa: E402
+from gagelib import check as check_mod
+from gagelib import attrfile, cli, cliutil, fixture, history, locketroles, repo, resolve, scope, scopecmd, structure
 
 
 def git(root: Path, *args: str) -> None:
@@ -1085,7 +1085,7 @@ class ScopeWriteTest(TempRepo):
             def isatty(self) -> bool:
                 return True
 
-        def choose(rows):  # noqa: ANN001, ANN202
+        def choose(rows):
             next(r for r in rows if r.path == "blog/").choice = "read"
             return True
 
@@ -1168,7 +1168,7 @@ class AttributesFallbackTest(TempRepo):
     def test_old_git_without_source_reads_the_work_tree_and_warns(self) -> None:
         self.commit({"a.md": "x\n"})
         real = repo._git
-        def old_git(root, *args, **kw):  # noqa: ANN001, ANN002, ANN003, ANN202
+        def old_git(root, *args, **kw):
             if any(a.startswith("--source=") for a in args):
                 raise repo.RepoError("error: unknown option `source=abc'")
             return real(root, *args, **kw)

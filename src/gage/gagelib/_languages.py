@@ -1,4 +1,4 @@
-# GENERATED from panoply-lib/languages.py (1f22ed6) by sync.sh: edit the source and rerun sync.sh, never this copy.
+# GENERATED from panoply-lib/languages.py (07fc900) by sync.sh: edit the source and rerun sync.sh, never this copy.
 """languages: where each language ast-grep parses keeps its names, definitions and comments.
 
 One row per ast-grep language:
@@ -221,7 +221,7 @@ def _load():
         user, left_out = user_rows()
         rows, by_ext, moved = merge(user)
         return rows, by_ext, frozenset(user), left_out + moved
-    except Exception as e:      # noqa: BLE001 (import-time code degrades rather than raises)
+    except Exception as e:      # import-time code degrades rather than raises
         rows, by_ext, _ = merge({})
         return rows, by_ext, frozenset(), [f"languages: could not read your rows ({type(e).__name__}: {e})"]
 

@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "gage"))
 
-from gagelib import mentions  # noqa: E402
+from gagelib import mentions
 
 
 def read(text: str, noisy: bool = False) -> list[tuple[int, str, bool, bool]]:

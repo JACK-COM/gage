@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "gage"))
 
-from gagelib import where  # noqa: E402
+from gagelib import where
 
 DOCS = {
     "a.md": "---\ncategory: helpers\nstatus: live\n---\nA.\n",
