@@ -398,14 +398,14 @@ def untracked_catalogs(root: Path) -> list[str]:
     return catalogs_named(root, repo.untracked(root), None)
 
 
-def echoes(root: Path, tracked: list[str], rev: str | None) -> list[str]:
-    """Of `tracked`, the files in an echo format that no attribute marks: not `gage-catalog`,
+def echoes(root: Path, tracked: list[str]) -> list[str]:
+    """Of `tracked`, the files in an echo format that no attribute marks in the work tree: not `gage-catalog`,
     and `gage-echo` unspecified, the one state `_ECHO_SPEC`'s default reads as an echo (a
     value such as `gage-echo=yes` is neither set nor unspecified to git, so it reads as code).
     Their strings keep no label live, which a writer who meant one as the source catalog
     needs to hear."""
     fmt = [p for p in tracked if p.casefold().endswith(ECHO_SUFFIXES)]
-    states = repo.attributes(root, fmt, (CATALOG_ATTR, ECHO_ATTR), rev)
+    states = repo.attributes(root, fmt, (CATALOG_ATTR, ECHO_ATTR))
     return sorted(p for p, s in states.items()
                   if not _marked(s, CATALOG_ATTR) and s.get(ECHO_ATTR) in (None, "unspecified"))
 

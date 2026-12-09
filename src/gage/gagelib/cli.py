@@ -125,7 +125,7 @@ def _ends(root: Path, spec: str | None, staged: bool) -> tuple[str, str]:
 
 
 def _nested_note(nested: list[str]) -> None:
-    shown = ", ".join(nested[:3]) + (f" and {len(nested) - 3} more" if len(nested) > 3 else "")
+    shown = report.listed(nested, 3)
     print(f"gage: .gitignore leaves out {len(nested)} nested repositor{'y' if len(nested) == 1 else 'ies'} "
           f"({shown}); names only they hold read as drift or never seen. --nested reads them too.",
           file=sys.stderr)

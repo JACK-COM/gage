@@ -63,21 +63,21 @@ def _why(f: Finding, never: str = "never in this repository") -> str:
     return f"{part}{never}" if part else never
 
 
-def _listed(paths: list[str]) -> str:
-    """The first five of `paths`, and how many more."""
-    return ", ".join(paths[:5]) + (f" and {len(paths) - 5} more" if len(paths) > 5 else "")
+def listed(items: list[str], n: int = 5) -> str:
+    """The first `n` of `items`, and how many more."""
+    return ", ".join(items[:n]) + (f" and {len(items) - n} more" if len(items) > n else "")
 
 
 def untracked_line(paths: list[str]) -> str:
     """The catalogs marked but not tracked, which no run reads, and how to read them."""
-    shown = _listed(paths)
+    shown = listed(paths)
     it = "it" if len(paths) == 1 else "them"
     return f"Marked gage-catalog but not tracked by git, so not read: {shown}. Stage {it} (git add) to read {it}."
 
 
 def echo_line(paths: list[str]) -> str:
     """The catalog-format files no attribute marks, read as echoes, and how to read one otherwise."""
-    return (f"Read as echoes, their strings keeping no label live: {_listed(paths)}. Mark a source catalog "
+    return (f"Read as echoes, their strings keeping no label live: {listed(paths)}. Mark a source catalog "
             "gage-catalog, or a file -gage-echo to read it as code.")
 
 
@@ -317,7 +317,7 @@ def selection_lines(s: Selection | None) -> list[str]:
         out += ["", f"In doubt: front matter that might select these docs, which Gage could not judge: {len(s.doubt)}",
                 *(f"  {d}  {w}" for d, w in s.doubt)]
     if s.unread:
-        shown = ", ".join(d for d, _ in s.unread[:5]) + (f" and {len(s.unread) - 5} more" if len(s.unread) > 5 else "")
+        shown = listed([d for d, _ in s.unread])
         out += ["", f"Front matter Gage could not read, naming no selected key: {shown}"]
     return out
 

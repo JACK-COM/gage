@@ -230,7 +230,7 @@ class LabelAuditTest(TempRepo):
         self.commit({".gitattributes": "locale/*.po gage-catalog\ndocs/** gage-label=bold\n"
                                        "a.po gage-echo\nb.po -gage-echo\nc.po gage-echo=yes\n",
                      "a.po": "", "b.po": "", "c.po": "", "d.po": ""}, "marked every way")
-        self.assertEqual(labels.echoes(self.root, repo.tracked(self.root), None), ["d.po"])
+        self.assertEqual(labels.echoes(self.root, repo.tracked(self.root)), ["d.po"])
 
     def test_code_in_a_format_catalogs_share_still_shows_a_label(self) -> None:
         # `_format` reads .ts and .yml as catalogs too, but they are code unless marked.
@@ -254,6 +254,59 @@ class LabelAuditTest(TempRepo):
         line = report.echo_line([f"locale/{c}.po" for c in "abcdefg"])
         self.assertIn("locale/a.po, locale/b.po, locale/c.po, locale/d.po, locale/e.po and 2 more.", line)
         self.assertNotIn("locale/f.po", line)
+
+    def test_listed_names_the_first_n_and_counts_the_rest(self) -> None:
+        self.assertEqual(report.listed(list("abcd"), 3), "a, b, c and 1 more")
+        self.assertEqual(report.listed(list("abc"), 3), "a, b, c")
+        self.assertEqual(report.listed(list("abcdef")), "a, b, c, d, e and 1 more")
+
+    def test_every_echo_format_keeps_no_label_live(self) -> None:
+        # One file per suffix, an upper-case one and one at the root: a suffix `_ECHO_SPEC`
+        # missed would keep "Save draft" live.
+        files = {f"x/t{s}": '"Save draft"\n' for s in labels.ECHO_SUFFIXES}
+        self.commit({**files, "x/UP.PO": '"Save draft"\n', "root.po": '"Save draft"\n'}, "every format")
+        self.assertEqual({f["text"]: f["kind"] for f in self.audit()["findings"]}["Save draft"], "removed-label")
+        self.assertEqual(labels.echoes(self.root, repo.tracked(self.root)),
+                         sorted([*files, "x/UP.PO", "root.po"]))
+
+    def test_every_echo_format_is_one_format_reads_as_a_catalog(self) -> None:
+        # ECHO_SUFFIXES repeats keys of `_format`; a suffix in one list only would drift silently.
+        for s in labels.ECHO_SUFFIXES:
+            with self.subTest(suffix=s):
+                self.assertNotEqual(labels._format("x" + s), "quoted")
+
+    def test_echoes_agrees_with_the_shown_pathspec_per_attribute_state(self) -> None:
+        # `echoes` (Python) and `_shown`'s pathspec (git) are two readings of one predicate.
+        states = {"set": "gage-echo", "unset": "-gage-echo", "valued": "gage-echo=yes", "unspecified": ""}
+        attrs, files, hidden_listed = ["locale/*.po gage-catalog", "docs/** gage-label=bold"], {}, {}
+        for name, attr in states.items():
+            for cat in (False, True):
+                path = f"p/{name}{'_cat' if cat else ''}.po"
+                files[path] = f'"lit {name} {cat}"\n'
+                marks = " ".join(m for m in (attr, "gage-catalog" if cat else "") if m)
+                if marks:
+                    attrs.append(f"{path} {marks}")
+                # hidden: set, or unspecified (an echo format's default); listed: unspecified, uncatalogued
+                hidden_listed[path] = (attr in ("gage-echo", ""), attr == "" and not cat)
+        self.commit({".gitattributes": "\n".join(attrs) + "\n", **files}, "every state")
+        _, exact = labels.shown(self.root, repo.WORKTREE)
+        listed = set(labels.echoes(self.root, repo.tracked(self.root)))
+        for path, (hidden, in_list) in hidden_listed.items():
+            with self.subTest(path=path):
+                self.assertEqual(files[path].strip().strip('"') not in exact, hidden)
+                self.assertEqual(path in listed, in_list)
+
+    def test_scope_prints_no_echo_line_without_cause(self) -> None:
+        self.commit({"locale/fr/app.po": 'msgid "Save draft"\nmsgstr ""\n'}, "lagging translation")
+        for name, attrs in (("no gage-label", "locale/*.po gage-catalog\n"),
+                            ("no echoes", "locale/*.po gage-catalog\ndocs/** gage-label=bold\n"
+                                          "locale/fr/app.po -gage-echo\n")):
+            self.commit({".gitattributes": attrs}, name)
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                cli.main(["scope", "--root", str(self.root)])
+            with self.subTest(case=name):
+                self.assertNotIn("Read as echoes", out.getvalue())
 
     def test_a_check_never_lists_untracked_files(self) -> None:
         # `check` reads the index or commits, where an untracked file plays no part.
@@ -394,6 +447,18 @@ class LabelCheckTest(TempRepo):
         code, got = self.run_check()
         self.assertEqual([(f["doc"], f["text"], f["reason"]) for f in got["flags"]],
                          [("docs/d.md", "Delete project", "label-gone")])
+
+    def test_a_lagging_translation_keeps_no_label_live_in_a_check(self) -> None:
+        # `check` reads the index and commits, never the work tree `audit` reads.
+        self.commit({"locale/fr/app.po": 'msgid "Save draft"\nmsgstr "Enregistrer"\n'}, "lagging translation")
+        self.stage({"locale/en.po": 'msgid "Settings|General"\nmsgstr ""\n'})
+        _, staged = self.run_check()
+        git(self.root, "commit", "-q", "-m", "drops Save draft")
+        _, committed = self.run_check("HEAD~1..HEAD")
+        for name, got in (("index", staged), ("commit", committed)):
+            with self.subTest(rev=name):
+                self.assertIn(("docs/a.md", "Save draft", "label-gone"),
+                              [(f["doc"], f["text"], f["reason"]) for f in got["flags"]])
 
     def test_a_label_quoted_in_another_case_does_not_block(self) -> None:
         self.commit({"docs/c.md": "Pick **save draft**.\n"}, "lowercase")
