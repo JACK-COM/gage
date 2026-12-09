@@ -362,7 +362,7 @@ def parser() -> argparse.ArgumentParser:
     a.add_argument(
         "--noisy",
         action="store_true",
-        help="also judge unmarked names in prose (never blocking)",
+        help="also judge unmarked dotted, snake_case and camelCase names in prose (never blocking)",
     )
     a.add_argument(
         "--suspects",

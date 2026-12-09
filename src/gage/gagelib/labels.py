@@ -9,10 +9,10 @@ A label is live while any catalog holds it, after normalizing (case, spacing, a 
 ellipsis or colon, an access-key `&` or `_`, a gettext `Context|` prefix) and allowing a
 catalog string's placeholders (`%{name}`, `%s`, `{0}`) to stand for any text, or while the
 code shows it whole, as an untranslated page does; an echo (`gage-echo`, or a translation
-nothing marks) shows nothing. A label no longer live is drift when the
-doc quotes, case included, a string a commit removed from a catalog; otherwise it was never
-interface text as written (emphasis, another product's text, a typo) and only warns. Git runs
-through `repo`'s runner."""
+nothing marks) shows nothing. A label no longer live is drift when the doc quotes, case
+included, a string a commit removed from a catalog; otherwise it was never interface text as
+written (emphasis, another product's text, a typo) and only warns. Git runs through `repo`'s
+runner."""
 from __future__ import annotations
 
 import html

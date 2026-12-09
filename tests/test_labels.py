@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "gage"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from gagelib import cli, labels, repo
+from gagelib import cli, labels, repo, report
 from test_repo_cli import TempRepo, git
 
 
@@ -236,6 +236,24 @@ class LabelAuditTest(TempRepo):
         # `_format` reads .ts and .yml as catalogs too, but they are code unless marked.
         self.commit({"web/app.ts": 'const label = "Save draft";\n'}, "ts")
         self.assertNotIn("Save draft", {f["text"] for f in self.audit()["findings"]})
+
+    def test_an_obsolete_entry_keeps_no_label_live(self) -> None:
+        # msgmerge keeps a dropped msgid as `#~ msgid`; the interface no longer shows it.
+        self.commit({"locale/en.po": 'msgid "Pipelines|Run pipeline"\nmsgstr ""\n\nmsgid "Delete %{name}"\nmsgstr ""\n'
+                                     '\n#~ msgid "Save draft"\n#~ msgstr ""\n'}, "obsoletes Save draft")
+        self.assertEqual({f["text"]: f["kind"] for f in self.audit()["findings"]}.get("Save draft"), "removed-label")
+
+    def test_gage_echo_leaves_code_names_alone(self) -> None:
+        # An echo shows no label; a name it defines is still the code's.
+        self.commit({".gitattributes": "locale/*.po gage-catalog\ndocs/** gage-label=bold\nsnap/** gage-echo\n",
+                     "snap/helper.py": "def save_all():\n    pass\n",
+                     "docs/api.md": "Call `save_all()` before closing.\n"}, "echo defines a name")
+        self.assertNotIn("save_all()", {f["text"] for f in self.audit()["findings"]})
+
+    def test_echo_line_lists_five_paths_and_counts_the_rest(self) -> None:
+        line = report.echo_line([f"locale/{c}.po" for c in "abcdefg"])
+        self.assertIn("locale/a.po, locale/b.po, locale/c.po, locale/d.po, locale/e.po and 2 more.", line)
+        self.assertNotIn("locale/f.po", line)
 
     def test_a_check_never_lists_untracked_files(self) -> None:
         # `check` reads the index or commits, where an untracked file plays no part.
