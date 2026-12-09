@@ -8,7 +8,8 @@ marks a label is a style guide's rule (bold in one, a `:guilabel:` role in anoth
 A label is live while any catalog holds it, after normalizing (case, spacing, a trailing
 ellipsis or colon, an access-key `&` or `_`, a gettext `Context|` prefix) and allowing a
 catalog string's placeholders (`%{name}`, `%s`, `{0}`) to stand for any text, or while the
-code shows it whole, as an untranslated page does. A label no longer live is drift when the
+code shows it whole, as an untranslated page does; an echo (`gage-echo`, or a translation
+nothing marks) shows nothing. A label no longer live is drift when the
 doc quotes, case included, a string a commit removed from a catalog; otherwise it was never
 interface text as written (emphasis, another product's text, a typo) and only warns. Git runs
 through `repo`'s runner."""
@@ -29,6 +30,18 @@ from .mentions import REMOVAL, Mention, _prose
 from .model import Change
 
 CATALOG_ATTR = "gage-catalog"
+# A file that repeats interface strings whose source is elsewhere (a translation, a snapshot):
+# its text never keeps a label live, or a translation still holding a string the source
+# dropped would hide the removal for as long as it lags. Names are untouched.
+ECHO_ATTR = "gage-echo"
+# Formats that are an echo unless marked: never code, so a catalog or nothing. A closed list on
+# purpose: `_format` also reads .ts, .xml, .yml, .yaml and .properties, which are often code.
+ECHO_SUFFIXES = (".po", ".pot", ".strings", ".stringsdict", ".xliff", ".xlf", ".resx")
+# What `_shown` leaves out: a file marked `gage-echo`, and one of those formats unless marked
+# `-gage-echo`. A marked catalog is left out too, harmlessly: `Catalogs` already holds it. git
+# weighs these attributes from the work tree, never from an older commit searched.
+_ECHO_SPEC = (f":(exclude,attr:{ECHO_ATTR})",
+              *(f":(exclude,icase,glob,attr:!{ECHO_ATTR})**/*{s}" for s in ECHO_SUFFIXES))
 LABEL_ATTR = "gage-label"
 MARKERS = ("bold", "italic", "quote", "guilabel", "code")  # and tag-<Element>, for an HTML or MDX element,
 # and shortcode-<name>[:<attr>], for a site generator's shortcode carrying the catalog's own key
@@ -372,12 +385,29 @@ class Catalogs:
 def catalogs_named(root: Path, paths: list[str], rev: str | None) -> list[str]:
     """Of `paths`, those the `gage-catalog` attribute marks at `rev`."""
     states = repo.attributes(root, paths, (CATALOG_ATTR,), rev)
-    return sorted(p for p, s in states.items() if s.get(CATALOG_ATTR) not in (None, "unset", "unspecified"))
+    return sorted(p for p, s in states.items() if _marked(s, CATALOG_ATTR))
+
+
+def _marked(state: dict[str, str], attr: str) -> bool:
+    """Whether `state` sets `attr`, bare or with a value."""
+    return state.get(attr) not in (None, "unset", "unspecified")
 
 
 def untracked_catalogs(root: Path) -> list[str]:
     """The files `gage-catalog` marks that git does not track: unstaged, they read as no catalog."""
     return catalogs_named(root, repo.untracked(root), None)
+
+
+def echoes(root: Path, tracked: list[str], rev: str | None) -> list[str]:
+    """Of `tracked`, the files in an echo format that no attribute marks: not `gage-catalog`,
+    and `gage-echo` unspecified, the one state `_ECHO_SPEC`'s default reads as an echo (a
+    value such as `gage-echo=yes` is neither set nor unspecified to git, so it reads as code).
+    Their strings keep no label live, which a writer who meant one as the source catalog
+    needs to hear."""
+    fmt = [p for p in tracked if p.casefold().endswith(ECHO_SUFFIXES)]
+    states = repo.attributes(root, fmt, (CATALOG_ATTR, ECHO_ATTR), rev)
+    return sorted(p for p, s in states.items()
+                  if not _marked(s, CATALOG_ATTR) and s.get(ECHO_ATTR) in (None, "unspecified"))
 
 
 def catalogs(root: Path, tracked: list[str], rev: str | None) -> Catalogs:
@@ -413,7 +443,9 @@ _SHOWN = (["-o", "-E", '"[^"]{1,120}"'], ["-o", "-E", "'[^']{1,120}'"], ["-o", "
 
 
 def shown(root: Path, rev: str | None) -> tuple[frozenset[str], frozenset[str]]:
-    """`_shown`, cached for a commit only: the work tree and index change under a process."""
+    """`_shown`, cached for a commit only: the work tree and index change under a process.
+    The echo pathspecs read the work tree's .gitattributes even at a commit, which a run
+    never changes, so the cache still holds."""
     return _shown(root, rev) if rev in (repo.WORKTREE, repo.INDEX) else _shown_at(root, rev)
 
 
@@ -423,14 +455,14 @@ def _shown_at(root: Path, rev: str) -> tuple[frozenset[str], frozenset[str]]:
 
 
 def _shown(root: Path, rev: str | None) -> tuple[frozenset[str], frozenset[str]]:
-    """(every text the repository's non-doc files at `rev` show whole, normalized with case
-    folded; the same with case kept). Whole is a string literal (`"Save"`, `'Save'`), an
+    """(every text the repository's non-doc files at `rev` show whole, echoes left out,
+    normalized with case folded; the same with case kept). Whole is a string literal (`"Save"`, `'Save'`), an
     element's text (`>Save<`), or a line of its own; a word inside an identifier or a
     sentence is not. Measured on Zulip: four passes, under two seconds; a search per label
     took 40 seconds for 300 labels."""
     exact: set[str] = set()
     for args in _SHOWN:
-        for hit in repo.grep_lines(root, args, rev, scope.DOC_GLOBS):
+        for hit in repo.grep_lines(root, args, rev, scope.DOC_GLOBS, _ECHO_SPEC):
             exact.add(normalize(hit[1:-1] if args[0] == "-o" else hit, False))
     return frozenset(t.casefold() for t in exact), frozenset(exact)
 

@@ -413,5 +413,7 @@ def _label_lines(root: Path, tracked: list[str], docs: list[str]) -> None:
         print(f"  {report.untracked_line(untracked)}")
     elif marked and not cats.paths:
         print("  No file is marked gage-catalog, so every label reads as in no catalog.")
+    if marked and (echoed := labels.echoes(root, tracked, None)):
+        print(f"  {report.echo_line(echoed)}")
     for e in errors:
         print(f"  Not read as labels: {e}")

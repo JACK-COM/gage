@@ -199,6 +199,44 @@ class LabelAuditTest(TempRepo):
                               "Stage it (git add) to read it.", out.getvalue())
                 self.assertNotIn("No file is marked gage-catalog", out.getvalue())
 
+    def test_an_unmarked_translation_keeps_no_label_live(self) -> None:
+        # Translations lag their source: one still holding a dropped msgid once kept the label live.
+        self.commit({"locale/fr/app.po": 'msgid "Save draft"\nmsgstr "Enregistrer"\n',
+                     "ui/Base.lproj/App.STRINGS": '"Save draft" = "Save draft";\n'}, "lagging translations")
+        kinds = {f["text"]: f["kind"] for f in self.audit()["findings"]}
+        self.assertEqual(kinds["Save draft"], "removed-label")
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            cli.main(["scope", "--root", str(self.root)])
+        self.assertIn("Read as echoes, their strings keeping no label live: locale/fr/app.po, "
+                      "ui/Base.lproj/App.STRINGS.", out.getvalue())
+
+    def test_minus_gage_echo_reads_a_translation_as_code(self) -> None:
+        self.commit({"locale/fr/app.po": 'msgid "Save draft"\nmsgstr ""\n'}, "lagging translation")
+        self.assertIn("Save draft", {f["text"] for f in self.audit()["findings"]})
+        self.commit({".gitattributes": "locale/*.po gage-catalog\ndocs/** gage-label=bold\n"
+                                       "locale/fr/app.po -gage-echo\n"}, "opts back in")
+        self.assertNotIn("Save draft", {f["text"] for f in self.audit()["findings"]})
+
+    def test_gage_echo_takes_any_file_out(self) -> None:
+        self.commit({"snap/page.html": "<button>Save draft</button>\n"}, "snapshot")
+        self.assertNotIn("Save draft", {f["text"] for f in self.audit()["findings"]})
+        self.commit({".gitattributes": "locale/*.po gage-catalog\ndocs/** gage-label=bold\nsnap/** gage-echo\n"},
+                    "marks the snapshot")
+        self.assertEqual({f["text"]: f["kind"] for f in self.audit()["findings"]}["Save draft"], "removed-label")
+
+    def test_scope_lists_only_the_translations_nothing_marks(self) -> None:
+        # A file marked either way, or with a value git reads as neither, is the writer's choice.
+        self.commit({".gitattributes": "locale/*.po gage-catalog\ndocs/** gage-label=bold\n"
+                                       "a.po gage-echo\nb.po -gage-echo\nc.po gage-echo=yes\n",
+                     "a.po": "", "b.po": "", "c.po": "", "d.po": ""}, "marked every way")
+        self.assertEqual(labels.echoes(self.root, repo.tracked(self.root), None), ["d.po"])
+
+    def test_code_in_a_format_catalogs_share_still_shows_a_label(self) -> None:
+        # `_format` reads .ts and .yml as catalogs too, but they are code unless marked.
+        self.commit({"web/app.ts": 'const label = "Save draft";\n'}, "ts")
+        self.assertNotIn("Save draft", {f["text"] for f in self.audit()["findings"]})
+
     def test_a_check_never_lists_untracked_files(self) -> None:
         # `check` reads the index or commits, where an untracked file plays no part.
         with unittest.mock.patch.object(repo, "untracked", side_effect=AssertionError("listed untracked files")):

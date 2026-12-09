@@ -698,12 +698,14 @@ def literal_files(root: Path, literals: Iterable[str], rev: str | None, exclude:
     return word_files(root, literals, rev, exclude, whole_word=False)
 
 
-def grep_lines(root: Path, args: Iterable[str], rev: str | None, exclude: Iterable[str]) -> set[str]:
+def grep_lines(root: Path, args: Iterable[str], rev: str | None, exclude: Iterable[str],
+               extra: Iterable[str] = ()) -> set[str]:
     """The distinct lines, or with `-o` matches, `git grep -h -I` prints for `args` in files
-    outside `exclude` at `rev`: one threaded pass over the tree for a single pattern."""
+    outside `exclude` and the `extra` pathspecs at `rev`: one threaded pass over the tree for
+    a single pattern."""
     at = _at(rev)  # --cached is an option, before the pattern; a commit follows it
     out = _git(root, "grep", "-h", "-I", *(at if rev == INDEX else ()), *args, *(() if rev == INDEX else at),
-               *_pathspec(exclude), ok=(0, 1))
+               *_pathspec(exclude), *extra, ok=(0, 1))
     return set(lines(out))
 
 
