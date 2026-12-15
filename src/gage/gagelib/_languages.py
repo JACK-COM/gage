@@ -1,4 +1,4 @@
-# GENERATED from panoply-lib/languages.py (5f10b49) by sync.sh: edit the source and rerun sync.sh, never this copy.
+# GENERATED from panoply-lib/languages.py (839a8c9) by sync.sh: edit the source and rerun sync.sh, never this copy.
 """languages: where each language ast-grep parses keeps its names, definitions and comments.
 
 One row per ast-grep language:
@@ -49,7 +49,8 @@ LANGUAGES = {
     "swift": {
         "ext": ["swift"],
         "name": {"value": ["simple_identifier"], "type": ["type_identifier"]},
-        "definition": [{"kind": "function_declaration", "name": {"field": "name"}},
+        # a function's return type also carries the grammar's `name` field, so the kind names it
+        "definition": [{"kind": "function_declaration", "name": {"kind": "simple_identifier"}},
                        {"kind": "class_declaration", "name": {"field": "name"}},
                        {"kind": "protocol_declaration", "name": {"field": "name"}}],
         "comment": [{"kind": "comment"}, {"kind": "multiline_comment"}],
@@ -237,7 +238,8 @@ _TS = ("// a line comment\n/* a block comment */\n/** a doc comment */\n"
 # and each says `comment` or `docstring` exactly once, so the comment rules' hits can be counted.
 SAMPLES = {
     "swift": ("// a line comment\n/* a block comment */\nprotocol P {}\n"
-              "enum Foo { case bar }\nlet x: Foo = Foo.bar\nfunc baz(_ a: Foo) { print(a.bar) }\n"),
+              "enum Foo { case bar }\nlet x: Foo = Foo.bar\nfunc baz(_ a: Foo) { print(a.bar) }\n"
+              "func make() -> Foo { .bar }\nfunc == (a: Foo, b: Foo) -> Bool { true }\n"),
     "kotlin": ("// a line comment\n/* a block comment */\nobject O\ntypealias T = Int\n"
                "class Foo { val bar = 1 }\nfun baz(a: Foo): Int = a.bar\n"),
     "python": ('# a leading comment\n"""A module docstring."""\n# a line comment\nclass Foo:\n    """A class docstring."""\n'
@@ -465,6 +467,11 @@ def _selftest():
             bad.append("probe does not tell a known language from an unknown one")
     for lang in LANGUAGES:
         bad += check_row(lang, LANGUAGES[lang], SAMPLES[lang])
+        with tempfile.TemporaryDirectory() as tmp:      # each sample defines Foo once and uses it elsewhere
+            hits, _ = scan(definition_rules(lang, "Foo", LANGUAGES[lang]),
+                           [_write(tmp, LANGUAGES[lang]["ext"][0], SAMPLES[lang])])
+        if len(hits) != 1:
+            bad.append(f"{lang}: {len(hits)} definitions of Foo, the sample holds 1: {[h['text'][:40] for h in hits]}")
     unchecked = {**LANGUAGES["python"], "name": {"value": ["no_such_kind"], "type": []}}
     if not check_row("python", unchecked):
         bad.append("check_row without a sample passed a kind ast-grep refuses")
