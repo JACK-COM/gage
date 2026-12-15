@@ -302,7 +302,7 @@ examples:
   gage selftest                       an offline smoke check of the install
   gage help review                    for an agent: turn findings into a review
 
-`gage <command> -h` has that command's flags. The guide:
+`gage <command> -h` shows that command's flags. The guide:
 https://github.com/JACK-COM/homebrew-panoply/blob/main/docs/gage/README.md"""
 
 
@@ -313,8 +313,8 @@ def _where_flags(p: argparse.ArgumentParser) -> None:
         default=[],
         metavar="KEY=VALUE",
         help="only docs whose front matter (the YAML block between --- lines at the top) has "
-        "KEY set to VALUE, or a list holding it; repeat a key to accept more values, add keys "
-        "to require each. Values match as written: `on` is the text on, never true",
+        "KEY set to VALUE, or to a list holding it; repeat a key to accept more values, and "
+        "add keys to require them all. Values match as written: `on` is the text on, never true",
     )
     p.add_argument(
         "--allow-empty",
@@ -357,12 +357,12 @@ def parser() -> argparse.ArgumentParser:
     a.add_argument(
         "--history",
         action="store_true",
-        help="also read changelogs, release notes and blogs",
+        help="also read changelogs, release notes, and blogs",
     )
     a.add_argument(
         "--noisy",
         action="store_true",
-        help="also judge unmarked dotted, snake_case and camelCase names in prose (never blocking)",
+        help="also judge unmarked dotted, snake_case, and camelCase names in prose (never blocking)",
     )
     a.add_argument(
         "--suspects",
@@ -374,22 +374,22 @@ def parser() -> argparse.ArgumentParser:
         "--no-comments",
         dest="comments",
         action="store_false",
-        help="leave out code comments and docstrings, which are read when ast-grep is installed: "
-             "their backticked names and their parameter lists",
+        help="leave out code comments and docstrings, whose backticked names and parameter lists "
+             "are read when ast-grep is installed",
     )
     a.add_argument(
         "--unknown",
         action="store_true",
-        help="list names never in this repository (other systems' names, typos); counted otherwise",
+        help="list, not just count, names never in this repository (other systems' names, typos)",
     )
     a.add_argument("--json", action="store_true", help="print findings as JSON")
     a.add_argument(
-        "--plan", action="store_true", help="say what would be read, then stop"
+        "--plan", action="store_true", help="show what would be read, then stop"
     )
     a.add_argument(
         "--all",
         action="store_true",
-        help="confirm a whole-repository audit without asking",
+        help="run a whole-repository audit without asking you first",
     )
     a.add_argument(
         "--nested",
@@ -405,8 +405,8 @@ def parser() -> argparse.ArgumentParser:
         default=[],
         help="also resolve the docs' names and paths against another repository's code and "
         "history, or a plain directory's files (an installed package, never dated), for docs "
-        "that describe code kept there; repeat for several; a path both hold reads as this "
-        "repository's, and --only and --exclude apply here only",
+        "that describe code kept there; repeat for several; a path both repositories hold "
+        "reads as this repository's, and --only and --exclude apply here only",
     )
     a.add_argument(
         "--fail-on-drift", action="store_true", help="exit 1 when any drift is found"
@@ -423,7 +423,7 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument(
         "range",
         nargs="?",
-        help="a..b, a...b (from their merge base, as a pull request) or a commit",
+        help="a..b, a...b (from their merge base, as a pull request), or a commit",
     )
     c.add_argument(
         "--staged",
@@ -433,7 +433,7 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument(
         "--full-history",
         action="store_true",
-        help=f"date a name an added line cites through all history, not only the newest "
+        help=f"date the names added lines cite through all history, not only the newest "
         f"{check.CHECK_HISTORY:,} commits; a name removed earlier otherwise warns instead of blocking",
     )
     c.add_argument(
@@ -453,14 +453,14 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument(
         "--history",
         action="store_true",
-        help="also read changelogs, release notes and blogs",
+        help="also read changelogs, release notes, and blogs",
     )
     c.add_argument(
         "--no-comments",
         dest="comments",
         action="store_false",
-        help="leave out code comments and docstrings, which are read when ast-grep is installed: "
-             "their backticked names and their parameter lists",
+        help="leave out code comments and docstrings, whose backticked names and parameter lists "
+             "are read when ast-grep is installed",
     )
     c.add_argument("--json", action="store_true", help="print flags as JSON (--format json)")
     c.add_argument(
@@ -484,7 +484,7 @@ def parser() -> argparse.ArgumentParser:
     c.set_defaults(fn=cmd_check, paths=[])
     sc = sub.add_parser(
         "scope",
-        help="which docs a run reads, and the rule that leaves each other one out",
+        help="show which docs a run reads, and the rule that leaves each other one out",
     )
     sc.add_argument(
         "paths",
@@ -494,7 +494,7 @@ def parser() -> argparse.ArgumentParser:
     sc.add_argument(
         "--history",
         action="store_true",
-        help="explain as `gage audit --history` would read",
+        help="explain what `gage audit --history` would read",
     )
     _where_flags(sc)
     sc.add_argument(
@@ -524,12 +524,12 @@ def parser() -> argparse.ArgumentParser:
     )
     sc.set_defaults(fn=cmd_scope)
     c = sub.add_parser(
-        "cache", help=f"read the history the removal cache lacks, so later runs and CI jobs start warm ({removalcache.ENV})"
+        "cache", help=f"fill the removal cache with the history it lacks, so later runs and CI jobs start warm ({removalcache.ENV})"
     )
     c.add_argument("--root", help="start the repository search here (default: the current directory)")
     c.add_argument("--prune", action="store_true",
                    help="then drop every walk this run did not use: one left by an older scope, "
-                        ".gitattributes setting or Gage version, which otherwise stays 30 days; run it "
+                        ".gitattributes setting, or Gage version, which otherwise stays 30 days; run it "
                         "where no other gage uses the same cache")
     c.set_defaults(fn=cmd_cache)
     languagescmd.add_parser(sub)

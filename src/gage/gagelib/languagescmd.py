@@ -179,17 +179,17 @@ def cmd_languages(a: argparse.Namespace) -> int:
 def add_parser(sub: Any) -> None:
     lp = sub.add_parser(
         "languages",
-        help="the languages whose comments Gage reads, and adding your own (shared with every Panoply piece)",
+        help="list the languages Gage reads comments in, and add your own (shared with every Panoply piece)",
     )
     acts = lp.add_subparsers(dest="action", metavar="<action>")
-    ad = acts.add_parser("add", help="add or replace rows from a JSON file of rows keyed by language (- for stdin)")
+    ad = acts.add_parser("add", help="add or replace rows from a JSON file keyed by language (- for stdin)")
     ad.add_argument("file")
     ad.add_argument("--dry-run", action="store_true", help="check the rows and show them without writing")
     rm = acts.add_parser("remove", help="remove your rows; a built-in row of the same name applies again")
     rm.add_argument("names", nargs="+")
     ck = acts.add_parser("check", help="check rows against ast-grep (default: every row you added)")
     ck.add_argument("names", nargs="*")
-    pr = acts.add_parser("probe", help="list the name and comment node kinds a sample file holds, read as LANG")
+    pr = acts.add_parser("probe", help="list the name and comment node kinds in a sample file read as LANG")
     pr.add_argument("lang")
     pr.add_argument("file")
     lp.set_defaults(fn=cmd_languages)
