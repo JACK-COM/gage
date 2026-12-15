@@ -5,11 +5,11 @@
 # every label flag for a person to judge. The declarations go in the clone's
 # .git/info/attributes, which a pinned tree's .gitattributes cannot override or carry.
 # Usage: label-equivalence.sh [gage command] [commits per corpus]
-#   e.g. label-equivalence.sh "python3 src/gage/gage.py" 15
+#   default: this checkout's source; e.g. label-equivalence.sh gage 15 tests the installed release
 # Needs `jq`. No `set -e`: ((n++)) returns 1 when n is 0.
 set -uo pipefail
 source "$(dirname "$0")/corpora.sh"
-GAGE=$(gage_cmd "${1:-gage}")
+GAGE=$(gage_cmd "${1:-}") || exit 2
 N=${2:-15}
 declare -A PIN=(
   [weblate]=54be77c9a47a62bd1fb3fab26a5d8a042ed7b679

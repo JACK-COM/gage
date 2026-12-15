@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Django controls: .txt docs read through docs/conf.py's source_suffix, at pinned commits.
-# Usage: django-controls.sh [gage command]    e.g.  django-controls.sh "python3 src/gage/gage.py"
+# Usage: django-controls.sh [gage command]   (default: this checkout's source; "gage" tests the installed release)
 # No `set -e`: ((pass++)) returns 1 when pass is 0.
 set -uo pipefail
 source "$(dirname "$0")/corpora.sh"
-GAGE=$(gage_cmd "${1:-gage}")
+GAGE=$(gage_cmd "${1:-}") || exit 2
 POS=f72f420f17c1bf6aea4022ecdb9b5f53a46597cc   # "Removed DEFAULT_FILE_STORAGE and STATICFILES_STORAGE settings"
 REV=5b0c26e7f6165433e212b27939e6e7940e0eb471   # the audited revision for (b)-(d)
 # Docs-only commits that once dated names wrongly: match keys for (b), not checkout pins.

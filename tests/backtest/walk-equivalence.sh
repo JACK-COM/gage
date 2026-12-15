@@ -87,7 +87,7 @@ EOF
 }
 
 if [[ $1 == --selfcheck ]]; then
-  A=$(gage_cmd "$2"); src=""
+  A=$(gage_cmd "$2") || exit 2; src=""
   for w in $A; do [[ $w == */gage.py ]] && src=${w%/gage.py}; done
   [[ -f $src/gage.py ]] || { echo "selfcheck needs A as 'python3 <src>/gage/gage.py'" >&2; exit 2; }
   bad=0
@@ -104,7 +104,7 @@ if [[ $1 == --selfcheck ]]; then
   rm -rf "$OUT"; exit $bad
 fi
 
-A=$(gage_cmd "$1"); Bc=$(gage_cmd "$2"); shift 2
+A=$(gage_cmd "$1") || exit 2; Bc=$(gage_cmd "$2") || exit 2; shift 2
 corpora=("$@"); (( ${#corpora[@]} )) || corpora=(synthetic tempo vite django urllib3)
 for r in "${corpora[@]}"; do
   [[ $r == synthetic || -n ${PIN[$r]:-} ]] || { echo "unknown corpus $r; known: synthetic ${!PIN[*]}" >&2; exit 2; }

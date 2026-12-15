@@ -61,14 +61,19 @@ codeonly() {
     -c core.hooksPath=/dev/null commit -q --no-verify -m codeonly || return 2
 }
 
-# gage_cmd CMD: CMD with every word that names an existing relative file made absolute, because the
-# gates run it from inside a corpus worktree. Paths holding spaces are not supported.
+# gage_cmd [CMD]: CMD with every word that names an existing relative file made absolute, because the
+# gates run it from inside a corpus worktree; with no CMD, this checkout's source, so a gate never
+# passes on the installed release by default. Says on stderr which build it is. Paths holding spaces
+# are not supported.
 gage_cmd() {
-  local w out=()
-  for w in $1; do
+  local w out=() version src
+  src="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/src/gage/gage.py"
+  for w in ${1:-python3 $src}; do
     if [[ $w != /* && $w != -* && -e $w ]]; then w="$(cd "$(dirname "$w")" && pwd)/$(basename "$w")"; fi
     out+=("$w")
   done
+  version=$("${out[@]}" --version 2>&1) || { echo "cannot run ${out[*]}: $version" >&2; return 2; }
+  echo "testing $version: ${out[*]}" >&2
   echo "${out[*]}"
 }
 

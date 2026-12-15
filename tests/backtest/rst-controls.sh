@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # reStructuredText controls: real commits in requests and urllib3 that removed a name their .rst
 # docs still used. Four must block at the expected doc lines; one must not block.
-# Usage: rst-controls.sh [gage command]    e.g.  rst-controls.sh "python3 src/gage/gage.py"
+# Usage: rst-controls.sh [gage command]   (default: this checkout's source; "gage" tests the installed release)
 # No `set -e`: ((pass++)) returns 1 when pass is 0.
 set -uo pipefail
 source "$(dirname "$0")/corpora.sh"
-GAGE=$(gage_cmd "${1:-gage}")
+GAGE=$(gage_cmd "${1:-}") || exit 2
 pass=0; fail=0
 
 # run NAME CORPUS SHA MODE EXPECT [--not DOC:LINE ...] [DOC:LINE ...]

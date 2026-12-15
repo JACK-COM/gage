@@ -4,11 +4,11 @@
 # which removes what it added), the narrowed check must raise exactly the flags a check
 # reading every doc raises (GAGE_CHECK_READ_ALL=1).
 # Usage: check-equivalence.sh [gage command] [commits per corpus]
-#   e.g. check-equivalence.sh "python3 src/gage/gage.py" 40
+#   default: this checkout's source; e.g. check-equivalence.sh gage 40 tests the installed release
 # Needs `jq`. No `set -e`: ((n++)) returns 1 when n is 0.
 set -uo pipefail
 source "$(dirname "$0")/corpora.sh"
-GAGE=$(gage_cmd "${1:-gage}")
+GAGE=$(gage_cmd "${1:-}") || exit 2
 N=${2:-40}
 declare -A PIN=(
   [tempo]=c1eec901814da88c2d706d0b943450a658b517b9
