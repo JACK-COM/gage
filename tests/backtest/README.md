@@ -4,7 +4,7 @@ Release gates that run Gage against real repositories at pinned commits. They ne
 
 Each script clones its corpora into `${XDG_CACHE_HOME:-~/.cache}/gage-backtest`, or into `GAGE_BACKTEST_CACHE` when set, and checks every commit in a throwaway worktree. The clones are full, because the removal walk reads every patch in history.
 
-With no argument, the four gates that take one Gage command test the source in this checkout. To test another build, give its command as one string: `gage` for the installed release. A relative script path in it is resolved against the directory you run from. Each gate prints the build it tests. `scripts/release.sh` runs `rst-controls.sh` and `django-controls.sh` on the source before every release, and stops if either fails. Paths holding spaces are not supported.
+With no argument, the four gates that take one Gage command test the source in this checkout. To test another build, give its command as one string: `gage` for the installed release. A relative script path in it is resolved against the directory you run from. Each gate prints the build it tests. `scripts/pre-release.sh` runs `rst-controls.sh` and `django-controls.sh` on the source during every release, after the pull and before the version stamp, and a failure in either stops the release. Paths holding spaces are not supported.
 
 ## rst-controls.sh `[gage command]`
 
