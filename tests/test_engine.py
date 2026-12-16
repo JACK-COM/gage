@@ -27,8 +27,16 @@ class ClassifyTest(unittest.TestCase):
             with self.subTest(s=s):
                 self.assertEqual(mentions.classify(s), "path")
 
+    def test_a_constant_is_a_name_told_apart(self) -> None:
+        for s, want in [("GITHUB_TOKEN", True), ("MAX_2_RETRIES", True), ("_A_B", True), ("JSON", False),
+                        ("_JSON_", False), ("V1_2", False), ("max_retries", False), ("FOO.BAR_BAZ", False), ("HELPER_FN()", False)]:
+            with self.subTest(s=s):
+                self.assertEqual(mentions.is_constant(s), want)
+        self.assertEqual(mentions.classify("GITHUB_TOKEN"), "name")
+        self.assertIsNone(mentions.classify("JSON"))
+
     def test_left_alone(self) -> None:
-        for s in ("npm install", "true", "main", "HOME", "GITHUB_TOKEN", "https://x.io/a.py", "*.md",
+        for s in ("npm install", "true", "main", "HOME", "https://x.io/a.py", "*.md",
                   "--flag", "3.11", "/etc/hosts", "<name>", "$HOME", "a=b", ".", "Node.js", "and/or",
                   "true/false", "docs/guide", "example.com",
                   "v1_2", "py3_11", "v8.x", "v3.beta", "e.g", "i.e", "x.y", "T.x"):

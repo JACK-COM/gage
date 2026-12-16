@@ -111,11 +111,24 @@ class Mention:
     local: bool = False  # its head names something the doc's own example defines
 
     @property
+    def constant(self) -> bool:
+        return self.kind == "name" and is_constant(self.text)
+
+    @property
     def segments(self) -> tuple[str, ...]:
         """A name's parts (`RetryPolicy.max_retries` has two); a path has none."""
         if self.kind != "name":
             return ()
         return tuple(SEGMENT_SPLIT.split(self.text.removesuffix("()")))
+
+
+def is_constant(name: str) -> bool:
+    """An all-capitals name of two or more words (`MAX_RETRIES`, `GITHUB_TOKEN`): a constant,
+    or an environment variable another system reads. The code lacking one proves nothing, so
+    an audit never judges it; a change that takes it out of the code does, so `check` can. A
+    call (`ASSERT_EQ()`) or a qualified name is code and is judged as any other."""
+    return bool(re.fullmatch(IDENT, name)) and "_" in name.strip("_") and name.replace("_", "").isupper() \
+        and not VERSION.fullmatch(name)
 
 
 def code_shaped(name: str) -> bool:
@@ -129,7 +142,7 @@ def code_shaped(name: str) -> bool:
     if name.endswith("()"):
         return True
     if core.replace("_", "").isupper():
-        return False  # an environment variable as often as a constant; never judged alone
+        return False  # an acronym, or a constant: see `is_constant`
     return "_" in core.strip("_") or any(c.isupper() for c in core)
 
 
@@ -146,7 +159,7 @@ def classify(span: str) -> str | None:
         return "path"
     if "/" in s:
         return None  # `and/or`, `docs/guide`: a slash alone does not make a path
-    if NAME.match(s) and code_shaped(s):
+    if NAME.match(s) and (code_shaped(s) or is_constant(s)):
         return "name"
     return None
 

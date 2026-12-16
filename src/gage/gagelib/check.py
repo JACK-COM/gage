@@ -8,7 +8,9 @@ was already there at `base` is the audit's business, so `base` is the ratchet an
 baseline file is kept. A doc line the change adds that names something never in the
 repository warns: it is a typo or another system's name, and only a person can tell. So do
 a removal the doc line itself notes ("`X` is removed"), and a deletion a bare name such as
-`values.yaml` may or may not mean."""
+`values.yaml` may or may not mean. An all-capitals name (`SYNC_TIMEOUT`) is judged only
+when the change removes it, and then warns: an environment variable the code stops naming
+(`HTTP_PROXY`) may be one a library or the system still reads."""
 from __future__ import annotations
 
 import os
@@ -26,7 +28,7 @@ from . import mentions as mentions_mod
 class Flag:
     finding: resolve.Finding
     reason: str      # "removed-here", "cites-drift", "removed-maybe-built", "removed-noted", "removed-foreign",
-                     # "removed-edited", "removed-unplaced",
+                     # "removed-edited", "removed-constant", "removed-unplaced",
                      # "ambiguous-path", "added-unknown", "added-unwindowed" or "added-shallow"
 
     @property
@@ -309,14 +311,15 @@ def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...
         found += structure.mentions_in(code_texts)
         texts = {**texts, **code_texts}
         added |= repo.added_lines(root, base, head, structure.CODE_GLOBS)
-    on_added_lines = [m for m in found if m.line in added.get(m.doc, set())]
+    # A constant is judged only when this change removed it, which needs no history.
+    on_added_lines = [m for m in found if m.line in added.get(m.doc, set()) and not m.constant]
     # A doc path into a nested repository (`api/app/main.py`) resolves against its files.
     reach = tracked + [d + t for d in also for t in repo.tracked(root / d)]
     limit = None if full_history else CHECK_HISTORY
     facts = audit.gather(root, reach, found, rev=head, history_for=on_added_lines, also=subs, history_limit=limit)
     findings = audit.cites_its_change([root, *(n.root for n in subs)], resolve.resolve(found, facts))
     left, unplaced, base_files = _introduced(findings, facts.present, root, base)
-    findings = [replace(f, missing=left[f]) if f in left else f for f in findings]
+    findings = [replace(f, missing=left[f]) if f in left else f for f in findings if f in left or not f.mention.constant]
     introduced = {replace(f, missing=seg) for f, seg in left.items()}
     built = _maybe_built(introduced, root, head)
     foreign = {f for f in introduced if f.mention.kind == "name" and (q := resolve.module_qualifier(
@@ -335,6 +338,8 @@ def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...
             flags.append(Flag(f, "removed-foreign"))
         elif f in kept:
             flags.append(Flag(f, "removed-edited"))
+        elif f in introduced and f.mention.constant:
+            flags.append(Flag(f, "removed-constant"))
         elif f in unplaced:
             flags.append(Flag(f, "removed-unplaced"))
         elif f in introduced:

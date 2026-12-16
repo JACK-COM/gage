@@ -377,6 +377,7 @@ def run(root: Path, sel: scope.Scope, noisy: bool = False,
         code_texts = structure.texts(root, code, repo.WORKTREE)
         found += structure.mentions_in(code_texts)
         stale = [params.finding(s) for s in params.stale(code_texts)]
+    found = [m for m in found if not m.constant]
     own, errors = against_of(root, docs)
     groups: dict[tuple[Path, ...], list[Mention]] = {}
     for m in found:

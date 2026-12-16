@@ -332,6 +332,7 @@ CHECK_WHY = {
     "removed-noted": "this change removes {missing}, and the doc line notes the removal",
     "removed-foreign": "this change removes {missing}, which no file named for the doc's qualifier held: check whether the doc means it",
     "removed-edited": "this change removes {missing} and rewrites this line, which still cites it, perhaps as another system's name",
+    "removed-constant": "this change removes {missing}; still right only where a library or another system reads it",
     "removed-unplaced": "this change deletes {missing} deep in the tree, and the doc gives no parent directory, so it may mean another",
     "ambiguous-path": "added by this change, but {why}",
     "param-gone": "this change leaves the doc naming {missing}, which `{function}` no longer takes",

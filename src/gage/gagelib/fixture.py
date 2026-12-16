@@ -40,7 +40,7 @@ DOCS = {
         "The policy is in `../src/retry.py`; jobs fire `before_job_start`; tools include `tool_run`.\n"
         "Watch the `app_requests_total` metric; another team keeps `elsewhere/ops.yml`.\n"
         "Users load through `get_user`; reports lived in `reports/`.\n"
-        "Compression read `zlib_level` and reads `zlib_window`; the schema held `gen_field`.\n\n"
+        "Compression read `zlib_level`, capped by `ZLIB_MAX`, and reads `zlib_window`; the schema held `gen_field`.\n\n"
         "````markdown\n"
         "```python\n"
         "`example_only_name` inside a fence is not judged\n"
@@ -97,7 +97,7 @@ BEFORE = {
                      'msgid "Export"\nmsgstr ""\n'),
     # `zlib_window` leaves the own code but the vendored library still ships it, so it
     # stays live: presence counts bundled code even though history does not.
-    "src/compress.py": "zlib_window = 15\n",
+    "src/compress.py": "zlib_window = 15\nZLIB_MAX = 9\n",
     # A bare file name: `tasks.toml` sat at the root, where the README's words place it,
     # so it drifted; `values.yaml` only ever sat deep in the tree, so a person decides.
     "tasks.toml": "nightly = true\n",
@@ -165,6 +165,11 @@ EXPECTED_LABEL = {("docs/ui.md", "Export")}
 EXPECTED_LABEL_UNKNOWN = {("docs/ui.md", "really")}
 
 
+STAGED_BEFORE = {"src/jobs.py": "job_send = 1\n", "docs/jobs.md": "Jobs run through `job_send`.\n",
+                 "ci/jobs.yml": "SYNC_TIMEOUT: 30\n",
+                 "docs/env.md": "Set `SYNC_TIMEOUT` and `OTHER_SYSTEM_KEY`.\n"}
+
+
 # A change staged on top of the fixture for `check`. It removes `backoff`, which the
 # README cites, adds a doc line citing `connectAccount` (drifted before this change), and
 # adds one naming `brand_new_typo`, which never existed. The older drift must stay quiet.
@@ -188,10 +193,13 @@ STAGED = {
     # Renaming `user` leaves the docstring naming it, which blocks; `uid`, stale before the
     # change, stays quiet.
     "src/users.py": AFTER["src/users.py"].replace("(user)", "(person)").replace("return user", "return person"),
+    # The change renames an environment variable a doc cites, which warns; one the code never
+    # held, in the same line, stays quiet.
+    "ci/jobs.yml": "SYNC_LIMIT: 30\n",
+    "docs/env.md": STAGED_BEFORE["docs/env.md"] + "\nAlso set `NEVER_HELD_KEY`.\n",
     # The catalog loses `Save draft`, which docs/ui.md marks as a label: it blocks.
     "locale/en.po": 'msgid "Menu|Files"\nmsgstr ""\n',
 }
-STAGED_BEFORE = {"src/jobs.py": "job_send = 1\n", "docs/jobs.md": "Jobs run through `job_send`.\n"}
 EXPECTED_CHECK = {
     ("README.md", "RetryPolicy.backoff()", "removed-here"),
     ("docs/new.md", "connectAccount", "cites-drift"),
@@ -200,6 +208,7 @@ EXPECTED_CHECK = {
     ("docs/upgrade.md", "RetryPolicy.backoff()", "removed-noted"),
     ("docs/tuning.md", "RetryPolicy.backoff()", "removed-edited"),
     ("docs/ui.md", "Save draft", "label-gone"),
+    ("docs/env.md", "SYNC_TIMEOUT", "removed-constant"),
 }
 EXPECTED_CHECK_STALE = {("src/users.py", "user", "param-gone")}
 
