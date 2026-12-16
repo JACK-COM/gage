@@ -1,5 +1,7 @@
-# Runs the offline tests and the planted-drift selftest on Linux and macOS for every
-# push and pull request. Read-only on purpose: no secrets, no write token, actions
+# Runs the offline tests and the planted-drift selftest for every push and pull request.
+# Linux only: GitHub often has no macOS runner free, which fails the run
+# with nothing tested, and the pre-commit hook runs the tests on the maintainer's Mac.
+# Read-only on purpose: no secrets, no write token, actions
 # pinned by commit, and a checkout that keeps no credentials, so a workflow run can
 # publish nothing. Tests that need ast-grep skip without it.
 name: selftest
@@ -17,9 +19,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
         python: ["3.11", "3.14", "3.15"]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
