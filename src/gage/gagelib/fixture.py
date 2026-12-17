@@ -167,7 +167,9 @@ EXPECTED_LABEL_UNKNOWN = {("docs/ui.md", "really")}
 
 STAGED_BEFORE = {"src/jobs.py": "job_send = 1\n", "docs/jobs.md": "Jobs run through `job_send`.\n",
                  "ci/jobs.yml": "SYNC_TIMEOUT: 30\n",
-                 "docs/env.md": "Set `SYNC_TIMEOUT` and `OTHER_SYSTEM_KEY`.\n"}
+                 "docs/env.md": "Set `SYNC_TIMEOUT` and `OTHER_SYSTEM_KEY`.\n",
+                 "ci/build.yml": "MOVED_KEY: 1\nKEPT_KEY: 1\n", "ci/lint.yml": "KEPT_KEY: 1\n",
+                 "docs/keys.md": "Set `MOVED_KEY` and `KEPT_KEY`.\n"}
 
 
 # A change staged on top of the fixture for `check`. It removes `backoff`, which the
@@ -197,6 +199,10 @@ STAGED = {
     # held, in the same line, stays quiet.
     "ci/jobs.yml": "SYNC_LIMIT: 30\n",
     "docs/env.md": STAGED_BEFORE["docs/env.md"] + "\nAlso set `NEVER_HELD_KEY`.\n",
+    # A constant one file drops while another still holds it, and one the change moves to
+    # another file, both stay quiet: the code still has them.
+    "ci/build.yml": "\n",
+    "ci/lint.yml": "KEPT_KEY: 1\nMOVED_KEY: 1\n",
     # The catalog loses `Save draft`, which docs/ui.md marks as a label: it blocks.
     "locale/en.po": 'msgid "Menu|Files"\nmsgstr ""\n',
 }

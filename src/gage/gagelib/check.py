@@ -338,7 +338,7 @@ def run(root: Path, base: str, head: str, sel: scope.Scope, also: tuple[str, ...
             flags.append(Flag(f, "removed-foreign"))
         elif f in kept:
             flags.append(Flag(f, "removed-edited"))
-        elif f in introduced and f.mention.constant:
+        elif f.mention.constant:  # the `findings` filter above kept only constants this change removed
             flags.append(Flag(f, "removed-constant"))
         elif f in unplaced:
             flags.append(Flag(f, "removed-unplaced"))
