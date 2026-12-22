@@ -55,5 +55,5 @@ def confirm(prompt: str) -> bool:
     print(prompt, end="", file=sys.stderr, flush=True)
     try:
         return sys.stdin.readline().strip().lower() in ("y", "yes")
-    except (EOFError, OSError):
+    except OSError:                     # readline returns "" at end of input; a dead fd 0 raises
         return False

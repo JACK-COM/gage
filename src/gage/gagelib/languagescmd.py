@@ -118,7 +118,7 @@ def _write(change: Any) -> None:
     """settings.update, with the lock or the disk failing as a message rather than a traceback."""
     try:
         settings.update(change)
-    except (TimeoutError, OSError) as e:
+    except OSError as e:                # a lock held too long raises TimeoutError, an OSError
         raise UsageError(f"could not write {settings.path()}: {e}") from None
 
 

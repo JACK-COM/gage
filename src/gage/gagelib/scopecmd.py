@@ -5,10 +5,9 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-import tempfile
 from pathlib import Path
 
-from . import attrfile, audit, labels, picker, repo, report, scope
+from . import _fsio, attrfile, audit, labels, picker, repo, report, scope
 from .cliutil import UsageError, confirm, repo_path, repo_paths
 from .wherecmd import judge_selection, where_terms
 from .repo import find_root
@@ -71,34 +70,13 @@ def _out(text: str) -> None:
 
 
 def _save(target: Path, text: str) -> None:
-    """Write through a temporary file and a rename, so an interrupted write leaves the old
-    file whole; a symlinked file is written where the link points, keeping the link. A new
-    file gets the mode the umask gives, as an editor would make it, since a .gitattributes
-    is shared."""
-    real = target.resolve()
-    tmp: str | None = None
-    done = False
+    """Replace the file whole through panoply-lib's writer: a symlinked file is written where
+    the link points, keeping the link; an existing file keeps its mode; a new one gets what
+    the umask gives, as an editor would make it, since a .gitattributes is shared."""
     try:
-        real.parent.mkdir(parents=True, exist_ok=True)
-        if real.exists():
-            mode = real.stat().st_mode & 0o7777
-        else:
-            umask = os.umask(0)
-            os.umask(umask)
-            mode = 0o666 & ~umask
-        fd, tmp = tempfile.mkstemp(dir=real.parent, prefix=".gage-", suffix=".tmp")
-        with os.fdopen(fd, "wb") as f:
-            f.write(text.encode("utf-8", "surrogateescape"))
-            f.flush()
-            os.fsync(f.fileno())
-        os.chmod(tmp, mode)
-        os.replace(tmp, real)
-        done = True
+        _fsio.write_bytes(target, text.encode("utf-8", "surrogateescape"))
     except OSError as e:
         raise UsageError(f"cannot write {target}: {e.strerror}") from e
-    finally:
-        if tmp and not done:
-            Path(tmp).unlink(missing_ok=True)
 
 
 def _write_attrs(
@@ -230,7 +208,7 @@ def _pick(rows: list[picker.Row]) -> bool:
         return picker.pick_prompt(rows)
     try:
         import curses
-    except ImportError:  # some Windows Pythons ship without curses
+    except ImportError:  # a Python built without ncurses
         return picker.pick_prompt(rows)
     os.environ.setdefault("ESCDELAY", "25")  # Esc quits at once, not after a one-second wait
     try:
