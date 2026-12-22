@@ -8,7 +8,7 @@ pre-commit:
     lint:
       run: make lint
     typecheck:
-      run: UV_OFFLINE=1 uvx --quiet --from mypy==2.4.1 mypy || uvx --quiet --from mypy==2.4.1 mypy
+      run: make typecheck
 
 # The release notes are drafted from commit subjects, so each must be one they can read.
 commit-msg:
