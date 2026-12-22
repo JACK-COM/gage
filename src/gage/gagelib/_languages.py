@@ -1,4 +1,4 @@
-# GENERATED from panoply-lib/languages.py (839a8c9) by sync.sh: edit the source and rerun sync.sh, never this copy.
+# GENERATED from panoply-lib/languages.py (2e530f0) by sync.sh: edit the source and rerun sync.sh, never this copy.
 """languages: where each language ast-grep parses keeps its names, definitions and comments.
 
 One row per ast-grep language:
@@ -138,19 +138,12 @@ LANGUAGES = {
     },
 }
 
-try:                    # a panoply-lib copy, imported as a package member, flat, or from panoply-lib itself
+try:                    # gage's copy, a package member; else panoply-lib itself, run for its selftest
     from . import _settings as _settings
     from . import _manifest_schema as _schema
 except ImportError:
-    try:
-        import _settings
-        import _manifest_schema as _schema
-    except ImportError:
-        try:
-            import settings as _settings
-            import manifest_schema as _schema
-        except ImportError:     # no settings beside this copy: the built-in table only
-            _settings = _schema = None
+    import settings as _settings
+    import manifest_schema as _schema
 
 _LANG = re.compile(r"[a-z][a-z0-9_-]*")
 _WORD = re.compile(r"\w+")
@@ -160,8 +153,6 @@ def user_rows(data=None):
     """(rows, findings): the valid rows of the top-level `languages` section of the Panoply
     settings, each completed with empty `definition`, `comment` and `name.type` lists. A row
     with a problem is left out and named in a finding, so one bad row costs only itself."""
-    if _settings is None:
-        return {}, []
     if data is None:
         data, found = _settings.load(check=False)
         if _settings.unreadable(found):
