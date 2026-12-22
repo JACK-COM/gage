@@ -184,7 +184,8 @@ class WalkProbe(base.TempRepo):
 
 def load_tests(loader: unittest.TestLoader, tests: unittest.TestSuite, pattern: str | None) -> unittest.TestSuite:
     """Only the tests written here: two probes subclass the suite's fixtures, whose own
-    tests already run in test_repo_cli."""
+    tests already run in test_repo_cli. Naming one probe class on the command line skips
+    this, and runs its inherited tests too."""
     suite = unittest.TestSuite()
     for cls in [c for c in globals().values() if isinstance(c, type) and issubclass(c, unittest.TestCase)
                 and c.__module__ == __name__]:
