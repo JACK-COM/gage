@@ -1141,7 +1141,7 @@ class ScopeWriteTest(TempRepo):
             self.root.chmod(0o755)
         self.assertEqual(code, 2)
         self.assertIn("cannot write", err)
-        self.assertEqual([p.name for p in self.root.glob(".gage-*")], [])
+        self.assertEqual([p.name for p in self.root.glob(".gitattributes.*")], [])   # no temp left
 
     def test_a_glob_is_written_as_typed(self) -> None:
         code, _, err = self.scope("docs/*/", "--mark", "ignore")

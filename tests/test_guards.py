@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -142,9 +143,19 @@ class SaveProbe(unittest.TestCase):
         self.assertEqual(os.listdir(self.dir), [])
 
     def test_the_data_is_flushed_to_disk_before_the_rename(self) -> None:
-        with mock.patch.object(os, "fsync") as fsync:
+        events: list[str] = []
+        real_fsync, real_replace = os.fsync, os.replace
+
+        def fsync(fd: int) -> None:
+            events.append("dir" if stat.S_ISDIR(os.fstat(fd).st_mode) else "file")
+            real_fsync(fd)
+
+        def replace(a: str, b: str) -> None:
+            events.append("replace")
+            real_replace(a, b)
+        with mock.patch.object(os, "fsync", fsync), mock.patch.object(os, "replace", replace):
             scopecmd._save(self.dir / "attrs", "b\n")
-        fsync.assert_called()
+        self.assertEqual(events, ["file", "replace", "dir"])
 
 
 class PickProbe(unittest.TestCase):
